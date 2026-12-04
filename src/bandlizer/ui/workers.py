@@ -83,6 +83,53 @@ class CacheLoadWorker(QThread):
             self.succeeded.emit(track)
 
 
+class SpotifySeparationWorker(QThread):
+    """Downloads a Spotify track, then separates it on a worker thread."""
+
+    progress = Signal(object, str)
+    titleChanged = Signal(str)
+    succeeded = Signal(object)  # LoadedTrack
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, service: SeparationService, url: str, model: str, device: str,
+                 force: bool = False, parent: QObject | None = None):
+        super().__init__(parent)
+        self.service = service
+        self.url = url
+        self.model = model
+        self.device = device
+        self.force = force
+        self.token = CancelToken()
+
+    def cancel(self) -> None:
+        self.token.cancel()
+
+    def run(self) -> None:
+        from bandlizer.spotify import download_spotify_track, fetch_spotify_title
+
+        try:
+            report = lambda f, m: self.progress.emit(f, m)  # noqa: E731
+            title = fetch_spotify_title(self.url)
+            if title:
+                self.titleChanged.emit(title)
+            self.token.raise_if_cancelled()
+            mp3_path = download_spotify_track(self.url, progress=report, cancel=self.token)
+            self.titleChanged.emit(mp3_path.stem)
+            self.token.raise_if_cancelled()
+            track = self.service.process(
+                mp3_path, self.model, self.device,
+                progress=report, cancel=self.token, force=self.force,
+            )
+        except SeparationCancelled:
+            self.cancelled.emit()
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.succeeded.emit(track)
+
+
 @dataclass
 class ExportJob:
     directory: Path
@@ -119,4 +166,11 @@ class ExportWorker(QThread):
             self.succeeded.emit(written)
 
 
-__all__ = ["SeparationWorker", "CacheLoadWorker", "ExportWorker", "ExportJob", "LoadedTrack"]
+__all__ = [
+    "SeparationWorker",
+    "CacheLoadWorker",
+    "SpotifySeparationWorker",
+    "ExportWorker",
+    "ExportJob",
+    "LoadedTrack",
+]

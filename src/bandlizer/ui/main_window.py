@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMainWindow,
     QMessageBox,
@@ -42,6 +43,7 @@ from bandlizer.ui.workers import (
     ExportJob,
     ExportWorker,
     SeparationWorker,
+    SpotifySeparationWorker,
 )
 
 PAGE_HOME = 0
@@ -86,7 +88,7 @@ class MainWindow(QMainWindow):
         self.track: LoadedTrack | None = None
         self.mixer: Mixer | None = None
         self.strips: list[TrackStrip] = []
-        self.worker: SeparationWorker | CacheLoadWorker | None = None
+        self.worker: SeparationWorker | CacheLoadWorker | SpotifySeparationWorker | None = None
         self.export_worker: ExportWorker | None = None
         self._scrubbing = False
 
@@ -113,10 +115,13 @@ class MainWindow(QMainWindow):
         file_menu = self.menuBar().addMenu("&File")
         self.home_act = QAction("&Home", self, shortcut=QKeySequence("Ctrl+H"), triggered=self.show_home)
         self.open_act = QAction("&Open...", self, shortcut=QKeySequence.StandardKey.Open, triggered=self.open_dialog)
+        self.spotify_act = QAction(
+            "Open &Spotify Link...", self, shortcut=QKeySequence("Ctrl+L"), triggered=self.open_spotify_dialog
+        )
         self.export_act = QAction("&Export stems...", self, shortcut=QKeySequence("Ctrl+E"), triggered=self.export_stems)
         self.resplit_act = QAction("Re-run separation (ignore cache)", self, triggered=self._resplit)
         quit_act = QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit, triggered=self.close)
-        file_menu.addActions([self.home_act, self.open_act, self.export_act, self.resplit_act])
+        file_menu.addActions([self.home_act, self.open_act, self.spotify_act, self.export_act, self.resplit_act])
         file_menu.addSeparator()
         file_menu.addAction(quit_act)
 
@@ -228,6 +233,7 @@ class MainWindow(QMainWindow):
         # --- Page 0: Landing page ---
         self.landing_page = LandingPage()
         self.landing_page.openFileRequested.connect(self.open_dialog)
+        self.landing_page.spotifyUrlSubmitted.connect(self.open_spotify_url)
         self.landing_page.resumeSessionRequested.connect(self.show_mixer)
         self.landing_page.cachedTrackSelected.connect(self.open_cached_entry)
 
@@ -462,6 +468,7 @@ class MainWindow(QMainWindow):
         self.model_combo.setEnabled(not busy)
         self.device_combo.setEnabled(not busy)
         self.open_act.setEnabled(not busy)
+        self.spotify_act.setEnabled(not busy)
         self.open_btn.setEnabled(not busy)
         self.home_act.setEnabled(not busy)
         self.home_tab.setEnabled(not busy)
@@ -494,6 +501,41 @@ class MainWindow(QMainWindow):
         self.settings.setValue("device", device)
 
         self.worker = SeparationWorker(self.service, path, model, device, force=force, parent=self)
+        self._start_worker()
+
+    def open_spotify_dialog(self) -> None:
+        if self.worker is not None:
+            return
+        url, ok = QInputDialog.getText(
+            self,
+            "Load from Spotify",
+            "Paste a Spotify track link:",
+        )
+        if ok and url.strip():
+            self.open_spotify_url(url.strip())
+
+    def open_spotify_url(self, url: str) -> None:
+        if self.worker is not None:
+            return
+        from bandlizer.spotify import SpotifyDownloadError, parse_spotify_track_url
+
+        try:
+            _, canonical = parse_spotify_track_url(url)
+        except SpotifyDownloadError as exc:
+            QMessageBox.warning(self, "Invalid Spotify link", str(exc))
+            return
+
+        self.landing_page.clear_spotify_input()
+        self._prepare_for_load("Loading track...")
+        self.progress_label.setText("Fetching track info...")
+
+        model = self.model_combo.currentData()
+        device = self.device_combo.currentData()
+        self.settings.setValue("model", model)
+        self.settings.setValue("device", device)
+
+        self.worker = SpotifySeparationWorker(self.service, canonical, model, device, parent=self)
+        self.worker.titleChanged.connect(self.progress_title.setText)
         self._start_worker()
 
     def open_cached_entry(self, entry: CacheEntry) -> None:

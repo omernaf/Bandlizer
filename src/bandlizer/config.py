@@ -26,3 +26,10 @@ def cache_dir() -> Path:
     path = Path(override) if override else Path(user_cache_dir(APP_NAME, appauthor=False)) / "stems"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def downloads_dir() -> Path:
+    """Directory for downloaded audio files (e.g. via spotdl)."""
+    path = cache_dir().parent / "downloads"
+    path.mkdir(parents=True, exist_ok=True)
+    return path

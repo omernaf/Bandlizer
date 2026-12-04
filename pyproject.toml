@@ -30,6 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+spotify = ["spotdl>=4.4"]
 dev = ["pytest>=7"]
 
 [project.scripts]

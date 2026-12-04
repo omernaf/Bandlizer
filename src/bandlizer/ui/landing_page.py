@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -132,9 +133,10 @@ class RecentTrackCard(QFrame):
 
 
 class LandingPage(QWidget):
-    """Home screen: hero, interactive drop card, resume banner, and cached library."""
+    """Home screen: hero, interactive drop card, Spotify loader, resume banner, and cached library."""
 
     openFileRequested = Signal()
+    spotifyUrlSubmitted = Signal(str)
     resumeSessionRequested = Signal()
     cachedTrackSelected = Signal(object)  # CacheEntry
 
@@ -228,6 +230,42 @@ class LandingPage(QWidget):
         dc.addSpacing(6)
         dc.addWidget(open_btn, 0, Qt.AlignmentFlag.AlignCenter)
 
+        # Inline Spotify link bar inside the drop card
+        div_row = QHBoxLayout()
+        div_row.setContentsMargins(20, 12, 20, 2)
+        div_row.setSpacing(10)
+        line_l = QFrame()
+        line_l.setFixedHeight(1)
+        line_l.setStyleSheet("background: #232838;")
+        line_r = QFrame()
+        line_r.setFixedHeight(1)
+        line_r.setStyleSheet("background: #232838;")
+        or_lbl = QLabel("or paste a Spotify track link")
+        or_lbl.setStyleSheet("font-size: 11px; color: #6d758a;")
+        div_row.addWidget(line_l, 1)
+        div_row.addWidget(or_lbl)
+        div_row.addWidget(line_r, 1)
+        dc.addLayout(div_row)
+
+        sp_row = QHBoxLayout()
+        sp_row.setContentsMargins(20, 2, 20, 0)
+        sp_row.setSpacing(8)
+        self.spotify_input = QLineEdit()
+        self.spotify_input.setPlaceholderText("https://open.spotify.com/track/...")
+        self.spotify_input.setFixedHeight(36)
+        self.spotify_input.returnPressed.connect(self._submit_spotify)
+
+        self.spotify_btn = QPushButton("Load Track")
+        self.spotify_btn.setObjectName("SpotifyButton")
+        self.spotify_btn.setFixedHeight(36)
+        self.spotify_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.spotify_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.spotify_btn.clicked.connect(self._submit_spotify)
+
+        sp_row.addWidget(self.spotify_input, 1)
+        sp_row.addWidget(self.spotify_btn)
+        dc.addLayout(sp_row)
+
         col.addWidget(self.drop_card)
 
         # --- Recent / Cached Library ---
@@ -284,6 +322,14 @@ class LandingPage(QWidget):
         scroll.setWidget(page)
 
     # ------------------------------------------------------------------
+    def _submit_spotify(self) -> None:
+        url = self.spotify_input.text().strip()
+        if url:
+            self.spotifyUrlSubmitted.emit(url)
+
+    def clear_spotify_input(self) -> None:
+        self.spotify_input.clear()
+
     def set_drag_active(self, active: bool) -> None:
         if self.drop_card.property("dragActive") != active:
             self.drop_card.setProperty("dragActive", active)

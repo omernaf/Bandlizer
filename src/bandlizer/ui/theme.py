@@ -161,6 +161,26 @@ QPushButton#PrimaryButton:disabled {
     color: #555c6e;
 }
 
+QPushButton#SpotifyButton {
+    background: #1db954;
+    color: #0b0d12;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 16px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#SpotifyButton:hover {
+    background: #1ed760;
+}
+QPushButton#SpotifyButton:pressed {
+    background: #1aa34a;
+}
+QPushButton#SpotifyButton:disabled {
+    background: #1f2b24;
+    color: #55665c;
+}
+
 QPushButton#GhostButton {
     background: transparent;
     border: 1px solid #262c3d;
