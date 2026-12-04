@@ -5,14 +5,19 @@ build-backend = "hatchling.build"
 [project]
 name = "bandlizer"
 version = "0.1.0"
-description = "Offline desktop stem splitter and synchronized multi-track player (HTDemucs)."
+description = "Offline desktop stem splitter, synchronized multi-track studio, and Bandle playlist guessing game."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-authors = [{ name = "Bandlizer contributors" }]
-keywords = ["audio", "stems", "source separation", "demucs", "music"]
+authors = [{ name = "Omer Naftali" }]
+keywords = ["audio", "stems", "source separation", "demucs", "music", "bandle", "qt"]
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Environment :: X11 Applications :: Qt",
     "Topic :: Multimedia :: Sound/Audio :: Analysis",
     "Operating System :: OS Independent",
@@ -32,6 +37,12 @@ dependencies = [
 [project.optional-dependencies]
 spotify = ["spotdl>=4.4"]
 dev = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/omernaf/Bandlizer"
+Repository = "https://github.com/omernaf/Bandlizer"
+Issues = "https://github.com/omernaf/Bandlizer/issues"
+Changelog = "https://github.com/omernaf/Bandlizer/blob/main/CHANGELOG.md"
 
 [project.scripts]
 bandlizer-split = "bandlizer.cli:main"
