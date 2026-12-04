@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import time
@@ -28,6 +29,7 @@ from bandlizer.config import cache_dir
 
 MANIFEST = "manifest.json"
 STEM_EXT = "flac"
+MAX_CACHED_TRACKS = 5
 _LEGACY_PREVIEW_NAME_RE = re.compile(r"^(?:[0-9a-f]{20}|[A-Za-z0-9]{22})\.mp3$")
 
 
@@ -65,9 +67,10 @@ class CacheEntry:
 
 
 class StemCache:
-    def __init__(self, root: Path | None = None):
+    def __init__(self, root: Path | None = None, max_entries: int = MAX_CACHED_TRACKS):
         self.root = Path(root) if root else cache_dir()
         self.root.mkdir(parents=True, exist_ok=True)
+        self.max_entries = max_entries
 
     def entry_dir(self, digest: str, model: str) -> Path:
         return self.root / f"{digest[:20]}_{model}"
@@ -139,7 +142,53 @@ class StemCache:
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
+        if not hidden:
+            self.prune()
         return final
+
+    def touch(self, directory: Path) -> None:
+        """Mark a cache entry as most-recently-used so LRU pruning keeps it."""
+        manifest = directory / MANIFEST
+        if manifest.is_file():
+            try:
+                os.utime(manifest, None)
+            except OSError:
+                pass
+
+    def remove(self, directory: Path) -> None:
+        """Delete a single cache entry directory if it exists."""
+        if directory and directory.is_dir():
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def prune(self, max_entries: int | None = None) -> list[Path]:
+        """Keep only the ``max_entries`` most recent regular tracks and purge hidden/Bandle entries."""
+        limit = self.max_entries if max_entries is None else max_entries
+        removed: list[Path] = []
+        if not self.root.is_dir():
+            return removed
+
+        # Remove any legacy hidden/Bandle preview entries left on disk
+        for d in list(self.root.iterdir()):
+            if not d.is_dir() or ".tmp" in d.name:
+                continue
+            manifest = d / MANIFEST
+            if not manifest.is_file():
+                continue
+            try:
+                meta = json.loads(manifest.read_text("utf-8"))
+                source_name = meta.get("source_name") or d.name
+                if meta.get("hidden") or _LEGACY_PREVIEW_NAME_RE.match(source_name):
+                    shutil.rmtree(d, ignore_errors=True)
+                    removed.append(d)
+            except (OSError, ValueError):
+                continue
+
+        if limit is not None and limit >= 0:
+            entries = self.list_entries(include_hidden=False)
+            for stale in entries[limit:]:
+                shutil.rmtree(stale.directory, ignore_errors=True)
+                removed.append(stale.directory)
+        return removed
 
     def update_tags(self, directory: Path, stem_tags: dict[str, list[str]]) -> None:
         """Persist detected instrument tags into an existing cache entry's manifest."""

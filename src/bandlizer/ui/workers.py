@@ -230,14 +230,18 @@ class BandleRoundWorker(QThread):
                     msg = "Decoding 30-second preview..."
                 self.progress.emit(frac, msg)
 
-            loaded = self.service.process(
-                preview.audio_path,
-                self.model,
-                self.device,
-                progress=safe_report,
-                cancel=self.token,
-                hidden=True,
-            )
+            try:
+                loaded = self.service.process(
+                    preview.audio_path,
+                    self.model,
+                    self.device,
+                    progress=safe_report,
+                    cancel=self.token,
+                    use_cache=False,
+                )
+            finally:
+                # Bandle previews are temporary — delete immediately once loaded into RAM
+                preview.audio_path.unlink(missing_ok=True)
             # Attach clean display path for Mixer handoff later (only revealed after round ends)
             loaded.source = preview.audio_path.with_name(f"{preview.track.artist} - {preview.track.title}.mp3")
         except SeparationCancelled:

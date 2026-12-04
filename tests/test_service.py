@@ -69,3 +69,11 @@ def test_cancel(tmp_path, song):
     with pytest.raises(SeparationCancelled):
         svc.process(song, "m", cancel=tok)
     assert not any(svc.cache.root.iterdir())  # nothing half-written
+
+
+def test_process_without_cache_writes_nothing(tmp_path, song):
+    FakeSeparator.calls = 0
+    svc = SeparationService(StemCache(tmp_path / "c"), factory=FakeSeparator, tagger=False)
+    tr = svc.process(song, "m", use_cache=False)
+    assert not tr.from_cache and FakeSeparator.calls == 1
+    assert not any(svc.cache.root.iterdir())

@@ -120,6 +120,7 @@ class MainWindow(QMainWindow):
         self._build_menu()
         self._build_ui()
         self._set_loaded(False)
+        self.service.cache.prune()
         self._refresh_recent()
         self._refresh_recent_playlists()
 

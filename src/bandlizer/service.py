@@ -95,29 +95,35 @@ class SeparationService:
         cancel: CancelToken | None = None,
         force: bool = False,
         hidden: bool = False,
+        use_cache: bool = True,
     ) -> LoadedTrack:
         path = Path(path)
         report = progress or (lambda f, m: None)
         cancel = cancel or CancelToken()
         t0 = time.perf_counter()
 
-        report(None, "Hashing file...")
-        digest = file_hash(path)
-        cancel.raise_if_cancelled()
+        digest = ""
+        if use_cache:
+            report(None, "Hashing file...")
+            digest = file_hash(path)
+            cancel.raise_if_cancelled()
 
-        if not force:
-            hit = self.cache.lookup(digest, model)
-            if hit is not None:
-                report(None, "Loading cached stems...")
-                cached = self.cache.load(hit)
-                stem_tags = cached.stem_tags
-                if not stem_tags and "other" in cached.names:
-                    stem_tags = self._tag_other_stem(cached.names, cached.stems, cached.sample_rate, device, report)
-                    if stem_tags:
-                        self.cache.update_tags(hit, stem_tags)
-                report(1.0, "Loaded from cache")
-                return LoadedTrack(path, model, cached.names, cached.stems, cached.sample_rate,
-                                   True, hit, time.perf_counter() - t0, stem_tags=stem_tags)
+            if not force:
+                hit = self.cache.lookup(digest, model)
+                if hit is not None:
+                    report(None, "Loading cached stems...")
+                    cached = self.cache.load(hit)
+                    self.cache.touch(hit)
+                    stem_tags = cached.stem_tags
+                    if not stem_tags and "other" in cached.names:
+                        stem_tags = self._tag_other_stem(
+                            cached.names, cached.stems, cached.sample_rate, device, report
+                        )
+                        if stem_tags:
+                            self.cache.update_tags(hit, stem_tags)
+                    report(1.0, "Loaded from cache")
+                    return LoadedTrack(path, model, cached.names, cached.stems, cached.sample_rate,
+                                       True, hit, time.perf_counter() - t0, stem_tags=stem_tags)
 
         report(None, f"Decoding {path.name}...")
         audio, sr = load_audio(path, target_sr=SAMPLE_RATE, channels=2)
@@ -133,9 +139,11 @@ class SeparationService:
         stem_tags = self._tag_other_stem(result.names, result.stems, result.sample_rate, device, report)
         cancel.raise_if_cancelled()
 
-        report(None, "Saving stems to cache...")
-        entry = self.cache.store(digest, model, result.names, result.stems, result.sample_rate,
-                                 source_name=path.name, stem_tags=stem_tags, hidden=hidden)
+        entry = Path()
+        if use_cache:
+            report(None, "Saving stems to cache...")
+            entry = self.cache.store(digest, model, result.names, result.stems, result.sample_rate,
+                                     source_name=path.name, stem_tags=stem_tags, hidden=hidden)
         report(1.0, "Separation complete")
         return LoadedTrack(path, model, result.names, result.stems, result.sample_rate, False,
                            entry, time.perf_counter() - t0,
@@ -149,6 +157,7 @@ class SeparationService:
         t0 = time.perf_counter()
         report(None, f"Loading {entry.source_name} from cache...")
         cached = self.cache.load(entry.directory)
+        self.cache.touch(entry.directory)
         stem_tags = cached.stem_tags
         if not stem_tags and "other" in cached.names:
             stem_tags = self._tag_other_stem(cached.names, cached.stems, cached.sample_rate, device, report)

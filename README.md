@@ -94,7 +94,7 @@ bandlizer-split song.mp3 -m htdemucs_6s -d cpu --force
 
 ### Cache
 
-Separated stems are stored as 24-bit FLAC files plus `manifest.json` (including detected instrument tags) under the platform cache folder (e.g. `%LOCALAPPDATA%\Bandlizer\Cache\stems` on Windows), keyed by the input file's SHA-256 hash and model name. Bandle rounds are cached privately so they don't clutter **Recent Separations**. You can open or clear the cache from the **Cache** menu, or override its path with `BANDLIZER_CACHE_DIR`.
+Separated stems are stored as 24-bit FLAC files plus `manifest.json` (including detected instrument tags) under the platform cache folder (e.g. `%LOCALAPPDATA%\Bandlizer\Cache\stems` on Windows), keyed by the input file's SHA-256 hash and model name. Bandlizer automatically keeps only the **5 most recently used** regular tracks (LRU eviction); Bandle rounds stay in memory only and clean up their temporary audio automatically after each round. You can open or clear the cache from the **Cache** menu, or override its path with `BANDLIZER_CACHE_DIR`.
 
 ---
 

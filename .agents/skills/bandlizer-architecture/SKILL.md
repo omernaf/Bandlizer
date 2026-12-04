@@ -19,7 +19,7 @@ Bandlizer is a pip-installable PySide6 desktop application (`src/` layout, Hatch
 | `src/bandlizer/config.py` | `SAMPLE_RATE = 44100`, `MODELS` catalog, `cache_dir()` (`BANDLIZER_CACHE_DIR` override), `downloads_dir()`. |
 | `src/bandlizer/desktop.py` | Pure-Python `.ico` packer + Windows Start Menu `.lnk` (with `System.AppUserModel.ID = Bandlizer.Desktop.App`) & Linux `.desktop` installer/uninstaller. |
 | `src/bandlizer/audio_io.py` | `load_audio`, `save_audio`, `resample` (`scipy.signal.resample_poly`), `compute_peaks`. Uses `soundfile` (bundled libsndfile with MP3 support — no ffmpeg needed for local I/O). |
-| `src/bandlizer/cache.py` | Content-addressed `StemCache` (`<sha256[:20]>_<model>/manifest.json` + 24-bit `*.flac`). Supports `stem_tags` and `hidden=True` (Bandle rounds cached privately without appearing in Recent Separations). |
+| `src/bandlizer/cache.py` | Content-addressed `StemCache` (`<sha256[:20]>_<model>/manifest.json` + 24-bit `*.flac`) with `stem_tags` and 5-track LRU pruning (`max_entries=5`, `touch()`, `prune()`). |
 | `src/bandlizer/service.py` | `SeparationService`: orchestrates hash → cache lookup → decode → separate → AST tag `other` → atomic cache store, plus `load_cached(entry)`. |
 | `src/bandlizer/separation/` | `base.py` (`Separator` protocol, `CancelToken`, `SeparationCancelled`) and `demucs_backend.py` (`DemucsSeparator` via `demucs-infer` with segment progress callbacks and CUDA OOM → CPU fallback). |
 | `src/bandlizer/tagging.py` | Lazy-loaded offline `InstrumentTagger` (`MIT/ast-finetuned-audioset-10-10-0.4593` via `transformers`) with curated AudioSet instrument whitelist and parent-label suppression. Best-effort: failures never break separation. |
@@ -36,7 +36,7 @@ Bandlizer is a pip-installable PySide6 desktop application (`src/` layout, Hatch
    - The PortAudio audio callback (`Player._callback`) must ONLY touch lock-protected `Mixer` state — never Qt widgets. UI playhead updates run on a 30 Hz `QTimer` polling `player.position_seconds`.
    - Audio-finished notification crosses from PortAudio thread to Qt UI thread via a `Qt.ConnectionType.QueuedConnection` signal.
 2. **Bandle Mode Rules:**
-   - Never leak the mystery song's filename/title in progress text, window title, or Recent Separations (`hidden=True` in `SeparationService.process`).
+   - Never leak the mystery song's filename/title in progress text, window title, or Recent Separations (`use_cache=False` in `SeparationService.process`, and delete temporary preview MP3 immediately after loading into RAM).
    - `Muffled Vocals` is inserted right before `Vocals` (`UNLOCK_PRIORITY`: `muffled vocals = 9`, `vocals = 10`), and `Vocals` is always last. Once `Vocals` unlocks (or round finishes), `Muffled Vocals` automatically mutes in `unlocked_stem_indices` so vocals don't double up.
    - `Open in Studio Mixer` uses the original clean `prepared.loaded` stems (without `muffled vocals`).
    - Do not mention "preview" on the Landing Page.
@@ -52,6 +52,6 @@ Bandlizer is a pip-installable PySide6 desktop application (`src/` layout, Hatch
 - **Silent `ffmpeg` conversion:** `_convert_to_mp3` in `spotify.py` uses `imageio_ffmpeg.get_ffmpeg_exe()` with `CREATE_NO_WINDOW` on Windows so converting `yt-dlp` downloads never flashes a console window.
 - **Skip button & search dropdown:** Keep `Skip` on the top horizontal row next to `Guess` (above `GuessInput.popup`), never below the popup — otherwise `FocusOut` collapses the popup before `mouseRelease` and swallows the click.
 - **Qt `&` mnemonics:** Escape literal ampersands in `QPushButton` labels as `&&` (e.g. `"Give Up && Reveal"`).
-- **Windows Taskbar icon & pinning:** Always call `set_windows_app_id()` (`Bandlizer.Desktop.App`) BEFORE creating `QApplication`, and stamp the exact same `AppUserModelID` onto `.lnk` shortcuts in `desktop.py`.
+- **Windows CLI vs GUI scripts:** `bandlizer` lives under `[project.scripts]` (console-attached so `--help`, `--version`, `--install-desktop` print natively in PowerShell/cmd), while `bandlizer-gui` lives under `[project.gui-scripts]` and is targeted by Start Menu shortcuts (`desktop.py`) so desktop launches have zero terminal window.
 - **`.venv` live imports:** `.venv\Lib\site-packages\_bandlizer.pth` uses `import sys; sys.path.insert(0, r"D:\Projects\Bandlizer\src")` so edits under `src/` take effect immediately even if `bandlizer.exe` is running.
 - **Worker chaining:** When chaining `PlaylistLoadWorker` → `BandleRoundWorker`, set a flag (`_pending_bandle_start`) and start the next worker inside `_on_worker_finished` (not `QTimer.singleShot(0)` from `succeeded`) to avoid a race where `self.worker` is not yet cleared.

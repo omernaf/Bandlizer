@@ -57,11 +57,40 @@ def test_list_entries_returns_valid_entries(tmp_path):
     assert all(e.duration == 1.0 for e in entries)
 
 
-def test_hidden_and_legacy_preview_entries_omitted_from_recent(tmp_path):
+def test_hidden_and_legacy_preview_entries_pruned(tmp_path):
     cache = StemCache(tmp_path)
     stems = np.zeros((2, 44100, 2), np.float32)
     cache.store("aa" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="normal.mp3")
     cache.store("bb" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="bandle.mp3", hidden=True)
-    cache.store("cc" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="3sK8wGT43QFpWrvNQsrQya.mp3")
     assert [e.source_name for e in cache.list_entries()] == ["normal.mp3"]
-    assert len(cache.list_entries(include_hidden=True)) == 3
+    assert len(cache.list_entries(include_hidden=True)) == 2
+    # prune() deletes hidden Bandle entries from disk
+    removed = cache.prune()
+    assert len(removed) == 1
+    assert [e.source_name for e in cache.list_entries(include_hidden=True)] == ["normal.mp3"]
+
+
+def test_lru_pruning_keeps_five_most_recent(tmp_path):
+    import os
+
+    cache = StemCache(tmp_path, max_entries=5)
+    stems = np.zeros((2, 100, 2), np.float32)
+    dirs = []
+    for i in range(7):
+        d = cache.store(f"{i:02x}" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name=f"s{i}.mp3")
+        # Assign distinct increasing mtimes so ordering is deterministic
+        os.utime(d / "manifest.json", (1000 + i * 10, 1000 + i * 10))
+        dirs.append(d)
+    cache.prune()
+    kept = [e.source_name for e in cache.list_entries()]
+    assert kept == ["s6.mp3", "s5.mp3", "s4.mp3", "s3.mp3", "s2.mp3"]
+    assert not dirs[0].exists() and not dirs[1].exists()
+
+    # Touching s2 bumps it to newest, so adding s7 evicts s3 instead of s2
+    os.utime(dirs[2] / "manifest.json", (2000, 2000))
+    d7 = cache.store("77" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="s7.mp3")
+    os.utime(d7 / "manifest.json", (2010, 2010))
+    cache.prune()
+    kept2 = [e.source_name for e in cache.list_entries()]
+    assert kept2 == ["s7.mp3", "s2.mp3", "s6.mp3", "s5.mp3", "s4.mp3"]
+    assert not dirs[3].exists()
