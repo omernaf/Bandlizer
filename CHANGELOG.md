@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-04
+
+### Added
+- Displayed the app version (`v0.1.3`) under the Bandlizer logo on the Landing Page.
+
+### Fixed
+- Moved `bandlizer` from `[project.gui-scripts]` to `[project.scripts]` and added `bandlizer-gui` under `[project.gui-scripts]` (used by `--install-desktop` Start Menu shortcuts). Running `bandlizer` in a terminal now stays attached to the console and all CLI flags (`--help`, `--version`, `--install-desktop`, `--bandle`, etc.) work reliably on Windows, while Start Menu / Taskbar launches remain console-free.
+
 ## [0.1.2] - 2026-12-04
 
 ### Changed

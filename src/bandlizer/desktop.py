@@ -64,13 +64,16 @@ def _find_launcher() -> tuple[str, str]:
     """Return ``(executable, arguments)`` for launching the GUI without a console."""
     exe_dir = Path(sys.executable).parent
     if sys.platform == "win32":
-        gui_exe = exe_dir / "bandlizer.exe"
+        gui_exe = exe_dir / "bandlizer-gui.exe"
         if gui_exe.is_file():
             return str(gui_exe), ""
         pythonw = exe_dir / "pythonw.exe"
         if pythonw.is_file():
             return str(pythonw), "-m bandlizer"
         return sys.executable, "-m bandlizer"
+    cli_bin = exe_dir / "bandlizer-gui"
+    if cli_bin.is_file():
+        return str(cli_bin), ""
     cli_bin = exe_dir / "bandlizer"
     if cli_bin.is_file():
         return str(cli_bin), ""

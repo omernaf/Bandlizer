@@ -9,31 +9,6 @@ from pathlib import Path
 from bandlizer import APP_NAME, __version__
 from bandlizer.config import MODELS
 
-_CLI_ONLY_FLAGS = {"-h", "--help", "-V", "--version", "--install-desktop", "--uninstall-desktop"}
-
-
-def _attach_windows_console_if_needed(argv: list[str]) -> None:
-    """When ``bandlizer.exe`` (a Windows GUI script) is run from a terminal with CLI flags
-    like ``--help`` or ``--install-desktop``, attach to the parent console so output prints."""
-    if sys.platform != "win32":
-        return
-    if sys.stdout is not None and hasattr(sys.stdout, "fileno"):
-        try:
-            sys.stdout.fileno()
-            return
-        except Exception:  # noqa: BLE001
-            pass
-    if not any(a in _CLI_ONLY_FLAGS for a in argv):
-        return
-    try:
-        import ctypes
-
-        if ctypes.windll.kernel32.AttachConsole(-1):  # ATTACH_PARENT_PROCESS
-            sys.stdout = open("CONOUT$", "w", encoding="utf-8", buffering=1)  # noqa: SIM115
-            sys.stderr = open("CONOUT$", "w", encoding="utf-8", buffering=1)  # noqa: SIM115
-    except Exception:  # noqa: BLE001
-        pass
-
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
@@ -100,7 +75,6 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    _attach_windows_console_if_needed(raw_argv)
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)
