@@ -53,6 +53,14 @@ def test_process_then_cache_hit(tmp_path, song):
     svc.process(song, "m", force=True)
     assert FakeSeparator.calls == 2
 
+    # load_cached loads directly from a CacheEntry without re-running separation
+    entries = svc.cache.list_entries()
+    assert len(entries) == 1
+    t3 = svc.load_cached(entries[0])
+    assert t3.from_cache and FakeSeparator.calls == 2
+    assert t3.source.name == "song.wav"
+    np.testing.assert_allclose(t3.stems, t1.stems, atol=1e-5)
+
 
 def test_cancel(tmp_path, song):
     svc = SeparationService(StemCache(tmp_path / "c"), factory=FakeSeparator)

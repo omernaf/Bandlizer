@@ -45,6 +45,22 @@ class CachedStems:
     directory: Path
 
 
+@dataclass
+class CacheEntry:
+    directory: Path
+    source_name: str
+    model: str
+    stems: list[str]
+    sample_rate: int
+    frames: int
+    created: str
+    sha256: str = ""
+
+    @property
+    def duration(self) -> float:
+        return self.frames / self.sample_rate if self.sample_rate else 0.0
+
+
 class StemCache:
     def __init__(self, root: Path | None = None):
         self.root = Path(root) if root else cache_dir()
@@ -118,6 +134,38 @@ class StemCache:
 
     def size_bytes(self) -> int:
         return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
+
+    def list_entries(self) -> list[CacheEntry]:
+        """Return valid cache entries sorted newest-first."""
+        entries: list[tuple[float, CacheEntry]] = []
+        if not self.root.is_dir():
+            return []
+        for d in self.root.iterdir():
+            if not d.is_dir() or ".tmp" in d.name:
+                continue
+            manifest = d / MANIFEST
+            if not manifest.is_file():
+                continue
+            try:
+                meta = json.loads(manifest.read_text("utf-8"))
+                stems = list(meta["stems"])
+                if not all((d / f"{n}.{STEM_EXT}").is_file() for n in stems):
+                    continue
+                entry = CacheEntry(
+                    directory=d,
+                    source_name=meta.get("source_name") or d.name,
+                    model=meta.get("model", "unknown"),
+                    stems=stems,
+                    sample_rate=int(meta["sample_rate"]),
+                    frames=int(meta.get("frames", 0)),
+                    created=str(meta.get("created", "")),
+                    sha256=str(meta.get("sha256", "")),
+                )
+                entries.append((manifest.stat().st_mtime, entry))
+            except (OSError, ValueError, KeyError):
+                continue
+        entries.sort(key=lambda pair: pair[0], reverse=True)
+        return [e for _, e in entries]
 
     def clear(self) -> None:
         for child in self.root.iterdir():

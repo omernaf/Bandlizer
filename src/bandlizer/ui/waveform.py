@@ -1,10 +1,10 @@
-"""Peak waveform widget with playhead and click/drag-to-seek."""
+"""Peak waveform widget with playhead, hover guide, and click/drag-to-seek."""
 
 from __future__ import annotations
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 
@@ -17,9 +17,11 @@ class WaveformView(QWidget):
         self._color = QColor(color)
         self._progress = 0.0
         self._dimmed = False
-        self.setMinimumHeight(48)
+        self._hover_x: float | None = None
+        self.setMinimumHeight(58)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
 
     def set_peaks(self, peaks: np.ndarray, reference: float | None = None) -> None:
         """Set waveform peaks; ``reference`` is the shared full-scale value so that
@@ -44,48 +46,94 @@ class WaveformView(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = self.width(), self.height()
-        p.fillRect(self.rect(), QColor(30, 32, 38))
-        if self._peaks is not None and self._peaks.size and w > 2:
-            # resample peaks to pixel columns
-            idx = np.linspace(0, len(self._peaks), w + 1).astype(int)
+
+        # Rounded dark waveform canvas
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(0, 0, w, h), 8, 8)
+        p.setClipPath(clip)
+        p.fillRect(self.rect(), QColor("#0b0d12"))
+
+        # Subtle center baseline
+        mid = h / 2.0
+        p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
+        p.drawLine(QPointF(0, mid), QPointF(w, mid))
+
+        if self._peaks is not None and self._peaks.size and w > 4:
+            # Render crisp bar-like mirrored peaks (~2px stride)
+            step = 2
+            n_bars = max(1, w // step)
+            idx = np.linspace(0, len(self._peaks), n_bars + 1).astype(int)
             cols = np.maximum.reduceat(self._peaks, np.minimum(idx[:-1], len(self._peaks) - 1))
-            mid = h / 2
-            amp = cols * (h / 2 - 2)
+            max_amp = h / 2.0 - 5.0
+            amps = np.maximum(cols * max_amp, 1.0)
+
             path = QPainterPath()
-            path.moveTo(0, mid)
-            for x, a in enumerate(amp):
-                path.lineTo(x, mid - a)
-            for x in range(len(amp) - 1, -1, -1):
-                path.lineTo(x, mid + amp[x])
-            path.closeSubpath()
+            for i, a in enumerate(amps):
+                x = i * step
+                path.addRoundedRect(QRectF(x, mid - a, max(1.0, step - 0.6), a * 2.0), 0.7, 0.7)
 
             base = QColor(self._color)
-            if self._dimmed:
-                base.setAlpha(60)
-            played = QColor(base).lighter(140)
             px = self._progress * w
+
+            # Played region (vibrant vertical gradient)
+            played_grad = QLinearGradient(0, 0, 0, h)
+            top_c = QColor(base).lighter(130)
+            mid_c = QColor(base).lighter(110)
+            if self._dimmed:
+                top_c.setAlpha(65)
+                mid_c.setAlpha(55)
+            else:
+                top_c.setAlpha(235)
+                mid_c.setAlpha(255)
+            played_grad.setColorAt(0.0, top_c)
+            played_grad.setColorAt(0.5, mid_c)
+            played_grad.setColorAt(1.0, top_c)
+
             p.save()
-            p.setClipRect(QRectF(0, 0, px, h))
-            p.fillPath(path, played)
+            p.setClipRect(QRectF(0, 0, px, h), Qt.ClipOperation.IntersectClip)
+            p.fillPath(path, played_grad)
             p.restore()
+
+            # Unplayed region (subtle tinted silhouette)
+            unplayed = QColor(base)
+            unplayed.setAlpha(38 if self._dimmed else 105)
             p.save()
-            p.setClipRect(QRectF(px, 0, w - px, h))
-            dim = QColor(base)
-            dim.setAlpha(base.alpha() // 2 if not self._dimmed else 40)
-            p.fillPath(path, dim)
+            p.setClipRect(QRectF(px, 0, w - px, h), Qt.ClipOperation.IntersectClip)
+            p.fillPath(path, unplayed)
             p.restore()
-            p.setPen(QPen(QColor(255, 255, 255, 220), 1.5))
+
+            # Hover scrub guide
+            if self._hover_x is not None:
+                p.setPen(QPen(QColor(255, 255, 255, 65), 1.0))
+                p.drawLine(QPointF(self._hover_x, 0), QPointF(self._hover_x, h))
+
+            # Crisp playhead line + top indicator cap
+            p.setPen(QPen(QColor(255, 255, 255, 235), 1.6))
             p.drawLine(QPointF(px, 0), QPointF(px, h))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 240))
+            p.drawRoundedRect(QRectF(px - 2.5, 0, 5.0, 4.0), 1.5, 1.5)
+
+        # Subtle inner border
+        p.setPen(QPen(QColor(255, 255, 255, 14), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 8, 8)
         p.end()
 
-    # ----- seeking ----------------------------------------------------
+    # ----- seeking & hover --------------------------------------------
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
             self._emit_seek(e.position().x())
 
     def mouseMoveEvent(self, e) -> None:
+        self._hover_x = e.position().x()
+        self.update()
         if e.buttons() & Qt.MouseButton.LeftButton:
             self._emit_seek(e.position().x())
+
+    def leaveEvent(self, _e) -> None:
+        self._hover_x = None
+        self.update()
 
     def _emit_seek(self, x: float) -> None:
         if self.width() > 0:

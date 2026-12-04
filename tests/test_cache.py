@@ -42,3 +42,16 @@ def test_incomplete_entry_is_a_miss(tmp_path):
     d = cache.store("ab" * 32, "m", ["x", "y"], stems, 44100)
     (d / "y.flac").unlink()
     assert cache.lookup("ab" * 32, "m") is None
+    assert cache.list_entries() == []
+
+
+def test_list_entries_returns_valid_entries(tmp_path):
+    cache = StemCache(tmp_path)
+    stems = np.zeros((2, 44100, 2), np.float32)
+    cache.store("aa" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="first.mp3")
+    cache.store("bb" * 32, "htdemucs_6s", ["drums", "bass"], stems, 44100, source_name="second.mp3")
+    entries = cache.list_entries()
+    assert len(entries) == 2
+    names = {e.source_name for e in entries}
+    assert names == {"first.mp3", "second.mp3"}
+    assert all(e.duration == 1.0 for e in entries)

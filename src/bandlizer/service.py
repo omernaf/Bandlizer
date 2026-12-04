@@ -13,7 +13,7 @@ from typing import Callable
 import numpy as np
 
 from bandlizer.audio_io import load_audio
-from bandlizer.cache import StemCache, file_hash
+from bandlizer.cache import CacheEntry, StemCache, file_hash
 from bandlizer.config import SAMPLE_RATE
 from bandlizer.separation.base import CancelToken, ProgressCallback, Separator
 
@@ -98,3 +98,21 @@ class SeparationService:
         return LoadedTrack(path, model, result.names, result.stems, result.sample_rate, False,
                            entry, time.perf_counter() - t0,
                            device=getattr(separator, "device_name", ""))
+
+    def load_cached(self, entry: CacheEntry, progress: ProgressCallback | None = None) -> LoadedTrack:
+        """Load an already-cached separation directly without needing the original MP3."""
+        report = progress or (lambda f, m: None)
+        t0 = time.perf_counter()
+        report(None, f"Loading {entry.source_name} from cache...")
+        cached = self.cache.load(entry.directory)
+        report(1.0, "Loaded from cache")
+        return LoadedTrack(
+            source=Path(entry.source_name),
+            model=entry.model,
+            names=cached.names,
+            stems=cached.stems,
+            sample_rate=cached.sample_rate,
+            from_cache=True,
+            cache_dir=entry.directory,
+            elapsed=time.perf_counter() - t0,
+        )

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QObject, QThread, Signal
 
+from bandlizer.cache import CacheEntry
 from bandlizer.separation.base import CancelToken, SeparationCancelled
 from bandlizer.service import LoadedTrack, SeparationService
 
@@ -44,6 +45,35 @@ class SeparationWorker(QThread):
         except SeparationCancelled:
             self.cancelled.emit()
         except Exception as exc:  # noqa: BLE001 - surface everything to the UI
+            traceback.print_exc()
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.succeeded.emit(track)
+
+
+class CacheLoadWorker(QThread):
+    """Loads an already-cached entry off the UI thread."""
+
+    progress = Signal(object, str)
+    succeeded = Signal(object)  # LoadedTrack
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, service: SeparationService, entry: CacheEntry, parent: QObject | None = None):
+        super().__init__(parent)
+        self.service = service
+        self.entry = entry
+
+    def cancel(self) -> None:
+        pass
+
+    def run(self) -> None:
+        try:
+            track = self.service.load_cached(
+                self.entry,
+                progress=lambda f, m: self.progress.emit(f, m),
+            )
+        except Exception as exc:  # noqa: BLE001
             traceback.print_exc()
             self.failed.emit(f"{type(exc).__name__}: {exc}")
         else:
@@ -86,4 +116,4 @@ class ExportWorker(QThread):
             self.succeeded.emit(written)
 
 
-__all__ = ["SeparationWorker", "ExportWorker", "ExportJob", "LoadedTrack"]
+__all__ = ["SeparationWorker", "CacheLoadWorker", "ExportWorker", "ExportJob", "LoadedTrack"]

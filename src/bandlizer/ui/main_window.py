@@ -9,8 +9,10 @@ from PySide6.QtCore import QSettings, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QComboBox,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -26,13 +28,24 @@ from PySide6.QtWidgets import (
 
 from bandlizer import APP_NAME, __version__
 from bandlizer.audio_io import READ_EXTENSIONS, compute_peaks
+from bandlizer.cache import CacheEntry
 from bandlizer.config import DEFAULT_MODEL, MODELS
 from bandlizer.playback.mixer import Mixer
 from bandlizer.playback.player import Player
 from bandlizer.service import LoadedTrack, SeparationService
 from bandlizer.ui.export_dialog import ExportDialog
+from bandlizer.ui.landing_page import LandingPage, LogoMark
 from bandlizer.ui.track_strip import TrackStrip
-from bandlizer.ui.workers import ExportJob, ExportWorker, SeparationWorker
+from bandlizer.ui.workers import (
+    CacheLoadWorker,
+    ExportJob,
+    ExportWorker,
+    SeparationWorker,
+)
+
+PAGE_HOME = 0
+PAGE_PROGRESS = 1
+PAGE_MIXER = 2
 
 
 def fmt_time(seconds: float) -> str:
@@ -57,33 +70,21 @@ def available_devices() -> list[tuple[str, str]]:
     return devices
 
 
-class DropZone(QLabel):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setObjectName("DropZone")
-        self.setText(
-            "<div style='font-size:22px; font-weight:600'>Drop an MP3 here</div>"
-            "<div style='margin-top:8px; color:#9aa0a6'>or use <b>File → Open</b> (Ctrl+O)</div>"
-            "<div style='margin-top:18px; color:#7a8088'>Stems are separated locally with HTDemucs "
-            "and cached for instant reopening.</div>"
-        )
-
-
 class MainWindow(QMainWindow):
     _finishedFromAudio = Signal()
 
     def __init__(self, service: SeparationService | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1100, 640)
+        self.resize(1140, 720)
+        self.setMinimumSize(860, 560)
         self.setAcceptDrops(True)
         self.settings = QSettings(APP_NAME, APP_NAME)
         self.service = service or SeparationService()
         self.track: LoadedTrack | None = None
         self.mixer: Mixer | None = None
         self.strips: list[TrackStrip] = []
-        self.worker: SeparationWorker | None = None
+        self.worker: SeparationWorker | CacheLoadWorker | None = None
         self.export_worker: ExportWorker | None = None
         self._scrubbing = False
 
@@ -94,6 +95,7 @@ class MainWindow(QMainWindow):
         self._build_menu()
         self._build_ui()
         self._set_loaded(False)
+        self._refresh_recent()
 
         self.timer = QTimer(self)
         self.timer.setInterval(33)  # ~30 fps playhead updates
@@ -107,11 +109,12 @@ class MainWindow(QMainWindow):
     # ================================================================ UI
     def _build_menu(self) -> None:
         file_menu = self.menuBar().addMenu("&File")
+        self.home_act = QAction("&Home", self, shortcut=QKeySequence("Ctrl+H"), triggered=self.show_home)
         self.open_act = QAction("&Open...", self, shortcut=QKeySequence.StandardKey.Open, triggered=self.open_dialog)
         self.export_act = QAction("&Export stems...", self, shortcut=QKeySequence("Ctrl+E"), triggered=self.export_stems)
-        self.resplit_act = QAction("Re-run separation (ignore cache)", self, triggered=lambda: self._resplit())
+        self.resplit_act = QAction("Re-run separation (ignore cache)", self, triggered=self._resplit)
         quit_act = QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit, triggered=self.close)
-        file_menu.addActions([self.open_act, self.export_act, self.resplit_act])
+        file_menu.addActions([self.home_act, self.open_act, self.export_act, self.resplit_act])
         file_menu.addSeparator()
         file_menu.addAction(quit_act)
 
@@ -123,13 +126,64 @@ class MainWindow(QMainWindow):
         help_menu.addAction(QAction("About", self, triggered=self._about))
 
     def _build_ui(self) -> None:
-        # --- top bar: model + device + open
+        # --- Header bar ---
+        header = QFrame()
+        header.setObjectName("HeaderBar")
+        header.setFixedHeight(54)
+
+        brand_wrap = QPushButton()
+        brand_wrap.setObjectName("BrandButton")
+        brand_wrap.setCursor(Qt.CursorShape.PointingHandCursor)
+        brand_wrap.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        brand_wrap.setToolTip("Return to Home (Ctrl+H)")
+        brand_wrap.clicked.connect(self.show_home)
+        bl = QHBoxLayout(brand_wrap)
+        bl.setContentsMargins(6, 2, 8, 2)
+        bl.setSpacing(8)
+        bl.addWidget(LogoMark(20))
+        brand_text = QLabel("Bandlizer")
+        brand_text.setStyleSheet("font-size: 15px; font-weight: 800; color: #ffffff;")
+        bl.addWidget(brand_text)
+        brand_wrap.setFixedSize(118, 34)
+
+        # Segmented Home / Mixer navigation
+        nav_group = QFrame()
+        nav_group.setObjectName("NavGroup")
+        ng_lay = QHBoxLayout(nav_group)
+        ng_lay.setContentsMargins(3, 3, 3, 3)
+        ng_lay.setSpacing(2)
+
+        self.home_tab = QPushButton("Home")
+        self.home_tab.setObjectName("NavTab")
+        self.home_tab.setCheckable(True)
+        self.home_tab.setChecked(True)
+        self.home_tab.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.home_tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.home_tab.clicked.connect(self.show_home)
+
+        self.mixer_tab = QPushButton("Mixer")
+        self.mixer_tab.setObjectName("NavTab")
+        self.mixer_tab.setCheckable(True)
+        self.mixer_tab.setEnabled(False)
+        self.mixer_tab.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mixer_tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.mixer_tab.clicked.connect(self.show_mixer)
+
+        self._nav_btn_group = QButtonGroup(self)
+        self._nav_btn_group.setExclusive(True)
+        self._nav_btn_group.addButton(self.home_tab)
+        self._nav_btn_group.addButton(self.mixer_tab)
+        ng_lay.addWidget(self.home_tab)
+        ng_lay.addWidget(self.mixer_tab)
+
+        # Model + Device selectors
         self.model_combo = QComboBox()
         for name, desc in MODELS.items():
             self.model_combo.addItem(desc, name)
         idx = self.model_combo.findData(self.settings.value("model", DEFAULT_MODEL))
         self.model_combo.setCurrentIndex(max(idx, 0))
         self.model_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.model_combo.setMaximumWidth(235)
 
         self.device_combo = QComboBox()
         for label, value in available_devices():
@@ -137,70 +191,186 @@ class MainWindow(QMainWindow):
         idx = self.device_combo.findData(self.settings.value("device", "auto"))
         self.device_combo.setCurrentIndex(max(idx, 0))
         self.device_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.device_combo.setMaximumWidth(240)
 
-        open_btn = QPushButton("Open MP3...")
-        open_btn.clicked.connect(self.open_dialog)
-        open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.export_btn = QPushButton("Export...")
-        self.export_btn.clicked.connect(self.export_stems)
+        self.open_btn = QPushButton("Open...")
+        self.open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.open_btn.clicked.connect(self.open_dialog)
+
+        self.export_btn = QPushButton("Export")
+        self.export_btn.setObjectName("PrimaryButton")
         self.export_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_btn.clicked.connect(self.export_stems)
 
-        top = QHBoxLayout()
-        top.addWidget(QLabel("Model:"))
-        top.addWidget(self.model_combo)
-        top.addSpacing(12)
-        top.addWidget(QLabel("Device:"))
-        top.addWidget(self.device_combo)
-        top.addStretch(1)
-        top.addWidget(open_btn)
-        top.addWidget(self.export_btn)
+        hdr = QHBoxLayout(header)
+        hdr.setContentsMargins(14, 0, 16, 0)
+        hdr.setSpacing(10)
+        hdr.addWidget(brand_wrap)
+        hdr.addWidget(nav_group)
+        hdr.addStretch(1)
+        model_lbl = QLabel("Model")
+        model_lbl.setStyleSheet("color: #7d859a; font-size: 11px; font-weight: 600;")
+        dev_lbl = QLabel("Device")
+        dev_lbl.setStyleSheet("color: #7d859a; font-size: 11px; font-weight: 600;")
+        hdr.addWidget(model_lbl)
+        hdr.addWidget(self.model_combo)
+        hdr.addSpacing(4)
+        hdr.addWidget(dev_lbl)
+        hdr.addWidget(self.device_combo)
+        hdr.addSpacing(6)
+        hdr.addWidget(self.open_btn)
+        hdr.addWidget(self.export_btn)
+
+        # --- Page 0: Landing page ---
+        self.landing_page = LandingPage()
+        self.landing_page.openFileRequested.connect(self.open_dialog)
+        self.landing_page.resumeSessionRequested.connect(self.show_mixer)
+        self.landing_page.cachedTrackSelected.connect(self.open_cached_entry)
+
+        # --- Page 1: Centered progress card ---
+        progress_page = QWidget()
+        pp_outer = QVBoxLayout(progress_page)
+        pp_outer.setContentsMargins(24, 24, 24, 24)
+        pp_outer.addStretch(1)
+
+        card_row = QHBoxLayout()
+        card_row.addStretch(1)
+        prog_card = QFrame()
+        prog_card.setObjectName("ProgressCard")
+        prog_card.setFixedWidth(520)
+        pc = QVBoxLayout(prog_card)
+        pc.setContentsMargins(28, 26, 28, 24)
+        pc.setSpacing(12)
+
+        self.progress_title = QLabel("")
+        self.progress_title.setStyleSheet("font-size: 16px; font-weight: 700; color: #ffffff;")
+        self.progress_label = QLabel("Starting...")
+        self.progress_label.setStyleSheet("font-size: 12px; color: #9ba3b8;")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setTextVisible(False)
+
+        cancel_row = QHBoxLayout()
+        self.progress_pct = QLabel("")
+        self.progress_pct.setStyleSheet(
+            'font-family: "Cascadia Mono", "Consolas", monospace; font-size: 12px; color: #818cf8;'
+        )
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.setObjectName("GhostButton")
+        self.cancel_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_btn.clicked.connect(self._cancel_separation)
+        cancel_row.addWidget(self.progress_pct)
+        cancel_row.addStretch(1)
+        cancel_row.addWidget(self.cancel_btn)
+
+        pc.addWidget(self.progress_title)
+        pc.addWidget(self.progress_label)
+        pc.addWidget(self.progress_bar)
+        pc.addSpacing(4)
+        pc.addLayout(cancel_row)
+
+        card_row.addWidget(prog_card)
+        card_row.addStretch(1)
+        pp_outer.addLayout(card_row)
+        pp_outer.addStretch(1)
+
+        # --- Page 2: Studio Mixer ---
+        mixer_page = QWidget()
+        mp_lay = QVBoxLayout(mixer_page)
+        mp_lay.setContentsMargins(18, 14, 18, 10)
+        mp_lay.setSpacing(12)
+
+        # Mixer sub-header
+        mixer_hdr = QWidget()
+        mixer_hdr.setObjectName("MixerHeader")
+        mh = QHBoxLayout(mixer_hdr)
+        mh.setContentsMargins(2, 0, 2, 0)
+        mh.setSpacing(8)
 
         self.title_label = QLabel("")
         self.title_label.setObjectName("TitleLabel")
+        self.model_badge = QLabel("")
+        self.model_badge.setObjectName("MetaBadge")
+        self.stems_badge = QLabel("")
+        self.stems_badge.setObjectName("MetaBadge")
 
-        # --- progress panel (shown while separating)
-        self.progress_label = QLabel("")
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setTextVisible(True)
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.clicked.connect(self._cancel_separation)
-        prog_row = QHBoxLayout()
-        prog_row.addWidget(self.progress_bar, 1)
-        prog_row.addWidget(self.cancel_btn)
-        progress_panel = QWidget()
-        pl = QVBoxLayout(progress_panel)
-        pl.addStretch(1)
-        pl.addWidget(self.progress_label)
-        pl.addLayout(prog_row)
-        pl.addStretch(1)
+        self.reset_mix_btn = QPushButton("Reset Mix")
+        self.reset_mix_btn.setObjectName("GhostButton")
+        self.reset_mix_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.reset_mix_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_mix_btn.clicked.connect(self._reset_mix)
 
-        # --- tracks
+        self.resplit_btn = QPushButton("Re-split")
+        self.resplit_btn.setObjectName("GhostButton")
+        self.resplit_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.resplit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.resplit_btn.clicked.connect(self._resplit)
+
+        mh.addWidget(self.title_label)
+        mh.addSpacing(4)
+        mh.addWidget(self.model_badge)
+        mh.addWidget(self.stems_badge)
+        mh.addStretch(1)
+        mh.addWidget(self.reset_mix_btn)
+        mh.addWidget(self.resplit_btn)
+        mp_lay.addWidget(mixer_hdr)
+
         self.tracks_container = QWidget()
         self.tracks_layout = QVBoxLayout(self.tracks_container)
-        self.tracks_layout.setSpacing(6)
-        self.tracks_layout.setContentsMargins(0, 0, 0, 0)
+        self.tracks_layout.setSpacing(8)
+        self.tracks_layout.setContentsMargins(0, 0, 4, 0)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(self.tracks_container)
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        mp_lay.addWidget(scroll, 1)
 
         self.stack = QStackedWidget()
-        self.drop_zone = DropZone()
-        self.stack.addWidget(self.drop_zone)  # 0
-        self.stack.addWidget(progress_panel)  # 1
-        self.stack.addWidget(scroll)  # 2
+        self.stack.addWidget(self.landing_page)  # 0
+        self.stack.addWidget(progress_page)      # 1
+        self.stack.addWidget(mixer_page)         # 2
 
-        # --- transport
+        # --- Transport Dock ---
+        self.transport_dock = QFrame()
+        self.transport_dock.setObjectName("TransportDock")
+        self.transport_dock.setFixedHeight(64)
+
+        self.back_btn = QPushButton("−5s")
+        self.back_btn.setObjectName("TransportIcon")
+        self.back_btn.setFixedSize(36, 30)
+        self.back_btn.setToolTip("Seek back 5s (←)")
+        self.back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.back_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.back_btn.clicked.connect(lambda: self.nudge(-5))
+
         self.play_btn = QPushButton("▶  Play")
         self.play_btn.setObjectName("PlayButton")
-        self.play_btn.setFixedWidth(110)
+        self.play_btn.setFixedSize(108, 36)
+        self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.play_btn.clicked.connect(self.toggle_play)
         self.play_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
         self.stop_btn = QPushButton("■")
-        self.stop_btn.setFixedWidth(40)
+        self.stop_btn.setObjectName("TransportIcon")
+        self.stop_btn.setFixedSize(32, 30)
         self.stop_btn.setToolTip("Stop (return to start)")
+        self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_btn.clicked.connect(self.stop)
         self.stop_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self.fwd_btn = QPushButton("+5s")
+        self.fwd_btn.setObjectName("TransportIcon")
+        self.fwd_btn.setFixedSize(36, 30)
+        self.fwd_btn.setToolTip("Seek forward 5s (→)")
+        self.fwd_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.fwd_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.fwd_btn.clicked.connect(lambda: self.nudge(5))
+
+        self.cur_time_label = QLabel("0:00")
+        self.cur_time_label.setObjectName("TimeLabel")
+        self.cur_time_label.setFixedWidth(42)
+        self.cur_time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.seek_slider = QSlider(Qt.Orientation.Horizontal)
         self.seek_slider.setRange(0, 1000)
@@ -208,45 +378,95 @@ class MainWindow(QMainWindow):
         self.seek_slider.sliderPressed.connect(lambda: setattr(self, "_scrubbing", True))
         self.seek_slider.sliderReleased.connect(self._on_seek_released)
         self.seek_slider.sliderMoved.connect(self._on_seek_moved)
-        self.time_label = QLabel("0:00 / 0:00")
-        self.time_label.setMinimumWidth(90)
 
+        self.dur_time_label = QLabel("0:00")
+        self.dur_time_label.setObjectName("TimeLabel")
+        self.dur_time_label.setFixedWidth(42)
+
+        master_val = int(self.settings.value("master", 90))
         self.master_slider = QSlider(Qt.Orientation.Horizontal)
         self.master_slider.setRange(0, 100)
-        self.master_slider.setValue(int(self.settings.value("master", 90)))
-        self.master_slider.setFixedWidth(110)
+        self.master_slider.setValue(master_val)
+        self.master_slider.setFixedWidth(100)
         self.master_slider.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.master_slider.valueChanged.connect(self._on_master)
 
-        transport = QHBoxLayout()
+        self.master_label = QLabel(f"{master_val}%")
+        self.master_label.setObjectName("TimeLabel")
+        self.master_label.setFixedWidth(36)
+
+        transport = QHBoxLayout(self.transport_dock)
+        transport.setContentsMargins(18, 0, 18, 0)
+        transport.setSpacing(8)
+        transport.addWidget(self.back_btn)
         transport.addWidget(self.play_btn)
         transport.addWidget(self.stop_btn)
+        transport.addWidget(self.fwd_btn)
+        transport.addSpacing(12)
+        transport.addWidget(self.cur_time_label)
         transport.addWidget(self.seek_slider, 1)
-        transport.addWidget(self.time_label)
-        transport.addSpacing(10)
-        transport.addWidget(QLabel("Master"))
+        transport.addWidget(self.dur_time_label)
+        transport.addSpacing(14)
+        m_lbl = QLabel("Master")
+        m_lbl.setStyleSheet("color: #7d859a; font-size: 11px; font-weight: 600;")
+        transport.addWidget(m_lbl)
         transport.addWidget(self.master_slider)
+        transport.addWidget(self.master_label)
 
         central = QWidget()
         root = QVBoxLayout(central)
-        root.addLayout(top)
-        root.addWidget(self.title_label)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(header)
         root.addWidget(self.stack, 1)
-        root.addLayout(transport)
+        root.addWidget(self.transport_dock)
         self.setCentralWidget(central)
         self.statusBar().showMessage("Ready")
 
+    # ============================================================ navigation
+    def show_home(self) -> None:
+        if self.worker is not None:
+            return
+        self._refresh_recent()
+        self.landing_page.set_active_session(
+            self.track.source.name if self.track else None,
+            playing=self.player.playing,
+        )
+        self.stack.setCurrentIndex(PAGE_HOME)
+        self.home_tab.setChecked(True)
+
+    def show_mixer(self) -> None:
+        if self.worker is not None or self.track is None:
+            return
+        self.stack.setCurrentIndex(PAGE_MIXER)
+        self.mixer_tab.setChecked(True)
+
+    def _refresh_recent(self) -> None:
+        self.landing_page.set_recent_entries(self.service.cache.list_entries())
+
     # ============================================================ state
     def _set_loaded(self, loaded: bool) -> None:
-        for w in (self.play_btn, self.stop_btn, self.seek_slider, self.export_btn):
+        for w in (self.play_btn, self.stop_btn, self.back_btn, self.fwd_btn,
+                  self.seek_slider, self.export_btn):
             w.setEnabled(loaded)
         self.export_act.setEnabled(loaded)
-        self.resplit_act.setEnabled(loaded)
+        self.mixer_tab.setEnabled(loaded)
+        can_resplit = loaded and self.track is not None and self.track.source.is_file()
+        self.resplit_act.setEnabled(can_resplit)
+        self.resplit_btn.setEnabled(can_resplit)
+        self.transport_dock.setVisible(loaded)
 
     def _set_busy(self, busy: bool) -> None:
         self.model_combo.setEnabled(not busy)
         self.device_combo.setEnabled(not busy)
         self.open_act.setEnabled(not busy)
+        self.open_btn.setEnabled(not busy)
+        self.home_act.setEnabled(not busy)
+        self.home_tab.setEnabled(not busy)
+        if busy:
+            self.mixer_tab.setEnabled(False)
+        else:
+            self.mixer_tab.setEnabled(self.track is not None)
         self.setAcceptDrops(not busy)
 
     # ========================================================== opening
@@ -264,23 +484,38 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             return
         self.settings.setValue("last_dir", str(path.parent))
-        self.player.close()
-        self._clear_tracks()
-        self._set_loaded(False)
-        self._set_busy(True)
+        self._prepare_for_load(path.name)
 
         model = self.model_combo.currentData()
         device = self.device_combo.currentData()
         self.settings.setValue("model", model)
         self.settings.setValue("device", device)
 
-        self.title_label.setText(f"<b>{path.name}</b>")
+        self.worker = SeparationWorker(self.service, path, model, device, force=force, parent=self)
+        self._start_worker()
+
+    def open_cached_entry(self, entry: CacheEntry) -> None:
+        if self.worker is not None:
+            return
+        self._prepare_for_load(entry.source_name)
+        self.cancel_btn.setEnabled(False)
+        self.worker = CacheLoadWorker(self.service, entry, parent=self)
+        self._start_worker()
+
+    def _prepare_for_load(self, display_name: str) -> None:
+        self.player.close()
+        self._clear_tracks()
+        self._set_loaded(False)
+        self._set_busy(True)
+        self.progress_title.setText(display_name)
         self.progress_label.setText("Starting...")
+        self.progress_pct.setText("")
         self.progress_bar.setRange(0, 0)
         self.cancel_btn.setEnabled(True)
-        self.stack.setCurrentIndex(1)
+        self.stack.setCurrentIndex(PAGE_PROGRESS)
 
-        self.worker = SeparationWorker(self.service, path, model, device, force=force, parent=self)
+    def _start_worker(self) -> None:
+        assert self.worker is not None
         self.worker.progress.connect(self._on_progress)
         self.worker.succeeded.connect(self._on_separated)
         self.worker.failed.connect(self._on_failed)
@@ -289,17 +524,23 @@ class MainWindow(QMainWindow):
         self.worker.start()
 
     def _resplit(self) -> None:
-        if self.track is not None:
+        if self.track is not None and self.track.source.is_file():
             self.open_file(self.track.source, force=True)
+
+    def _reset_mix(self) -> None:
+        for strip in self.strips:
+            strip.reset()
 
     def _on_progress(self, fraction, message: str) -> None:
         self.progress_label.setText(message)
         self.statusBar().showMessage(message)
         if fraction is None:
-            self.progress_bar.setRange(0, 0)  # busy indicator
+            self.progress_bar.setRange(0, 0)
+            self.progress_pct.setText("")
         else:
             self.progress_bar.setRange(0, 1000)
             self.progress_bar.setValue(int(fraction * 1000))
+            self.progress_pct.setText(f"{fraction * 100:.0f}%")
 
     def _on_separated(self, track: LoadedTrack) -> None:
         self.track = track
@@ -320,31 +561,40 @@ class MainWindow(QMainWindow):
             self.player.load(self.mixer)
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "Audio output", f"Could not open audio device:\n{exc}")
-        self.stack.setCurrentIndex(2)
+
+        self.title_label.setText(track.source.name)
+        self.model_badge.setText(track.model)
+        self.stems_badge.setText(f"{len(track.names)} stems · {fmt_time(self.mixer.duration)}")
+        self.dur_time_label.setText(fmt_time(self.mixer.duration))
+        self.cur_time_label.setText("0:00")
+
         self._set_loaded(True)
+        self._refresh_recent()
+        self.landing_page.set_active_session(track.source.name, playing=False)
+        self.stack.setCurrentIndex(PAGE_MIXER)
+        self.mixer_tab.setChecked(True)
+
         src = ("loaded from cache" if track.from_cache
                else f"separated on {track.device or 'device'}")
-        self.title_label.setText(
-            f"<b>{track.source.name}</b> &nbsp; <span style='color:#9aa0a6'>"
-            f"{MODELS.get(track.model, track.model)} · {len(track.names)} stems · "
-            f"{fmt_time(self.mixer.duration)}</span>"
-        )
         self.statusBar().showMessage(f"Ready - {src} in {track.elapsed:.1f}s")
 
     def _on_failed(self, message: str) -> None:
-        self.stack.setCurrentIndex(0)
-        self.title_label.setText("")
+        self.stack.setCurrentIndex(PAGE_HOME)
+        self.home_tab.setChecked(True)
+        self.landing_page.set_active_session(None)
         self.statusBar().showMessage("Separation failed")
         QMessageBox.critical(self, "Separation failed", message)
 
     def _on_cancelled(self) -> None:
-        self.stack.setCurrentIndex(0)
-        self.title_label.setText("")
+        self.stack.setCurrentIndex(PAGE_HOME)
+        self.home_tab.setChecked(True)
+        self.landing_page.set_active_session(None)
         self.statusBar().showMessage("Separation cancelled")
 
     def _on_worker_finished(self) -> None:
-        self.worker.deleteLater()
-        self.worker = None
+        if self.worker is not None:
+            self.worker.deleteLater()
+            self.worker = None
         self._set_busy(False)
 
     def _cancel_separation(self) -> None:
@@ -362,7 +612,8 @@ class MainWindow(QMainWindow):
             if item.widget():
                 item.widget().deleteLater()
         self.seek_slider.setValue(0)
-        self.time_label.setText("0:00 / 0:00")
+        self.cur_time_label.setText("0:00")
+        self.dur_time_label.setText("0:00")
         self._update_play_button()
 
     # ======================================================== transport
@@ -378,6 +629,8 @@ class MainWindow(QMainWindow):
 
     def _update_play_button(self) -> None:
         self.play_btn.setText("❚❚  Pause" if self.player.playing else "▶  Play")
+        if self.track is not None:
+            self.landing_page.set_active_session(self.track.source.name, playing=self.player.playing)
 
     def _on_playback_finished(self) -> None:
         self._update_play_button()
@@ -394,7 +647,7 @@ class MainWindow(QMainWindow):
 
     def _on_seek_moved(self, value: int) -> None:
         if self.mixer is not None:
-            self.time_label.setText(f"{fmt_time(value / 1000 * self.mixer.duration)} / {fmt_time(self.mixer.duration)}")
+            self.cur_time_label.setText(fmt_time(value / 1000 * self.mixer.duration))
 
     def _on_seek_released(self) -> None:
         self._scrubbing = False
@@ -402,6 +655,7 @@ class MainWindow(QMainWindow):
 
     def _on_master(self, value: int) -> None:
         self.settings.setValue("master", value)
+        self.master_label.setText(f"{value}%")
         if self.mixer is not None:
             self.mixer.set_master(value / 100.0)
 
@@ -416,6 +670,8 @@ class MainWindow(QMainWindow):
             self._refresh_audible()
 
     def _refresh_audible(self) -> None:
+        if not self.mixer:
+            return
         gains = self.mixer.target_gains()
         for strip, g in zip(self.strips, gains):
             strip.set_audible(g > 0)
@@ -431,7 +687,7 @@ class MainWindow(QMainWindow):
             self.seek_slider.blockSignals(True)
             self.seek_slider.setValue(int(frac * 1000))
             self.seek_slider.blockSignals(False)
-            self.time_label.setText(f"{fmt_time(pos)} / {fmt_time(dur)}")
+            self.cur_time_label.setText(fmt_time(pos))
 
     def keyPressEvent(self, e) -> None:
         key = e.key()
@@ -446,7 +702,8 @@ class MainWindow(QMainWindow):
         elif Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
             i = key - Qt.Key.Key_1
             if i < len(self.strips):
-                btn = self.strips[i].solo_btn if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else self.strips[i].mute_btn
+                btn = (self.strips[i].solo_btn if e.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                       else self.strips[i].mute_btn)
                 btn.toggle()
         else:
             super().keyPressEvent(e)
@@ -455,7 +712,8 @@ class MainWindow(QMainWindow):
     def export_stems(self) -> None:
         if self.track is None or self.mixer is None or self.export_worker is not None:
             return
-        default_dir = Path(self.settings.value("export_dir", str(self.track.source.parent)))
+        fallback = str(self.track.source.parent) if self.track.source.is_file() else str(Path.home())
+        default_dir = Path(self.settings.value("export_dir", fallback))
         dlg = ExportDialog(self.track.names, default_dir, self)
         if dlg.exec() != ExportDialog.DialogCode.Accepted:
             return
@@ -488,8 +746,9 @@ class MainWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
 
     def _on_export_finished(self) -> None:
-        self.export_worker.deleteLater()
-        self.export_worker = None
+        if self.export_worker is not None:
+            self.export_worker.deleteLater()
+            self.export_worker = None
         self.export_btn.setEnabled(self.track is not None)
 
     # ============================================================ cache
@@ -502,6 +761,7 @@ class MainWindow(QMainWindow):
                                 f"Delete all cached stems ({size_mb:.0f} MB)?\n"
                                 "Currently loaded audio stays in memory.") == QMessageBox.StandardButton.Yes:
             self.service.cache.clear()
+            self._refresh_recent()
             self.statusBar().showMessage("Cache cleared")
 
     def _about(self) -> None:
@@ -511,16 +771,22 @@ class MainWindow(QMainWindow):
                           "with synchronized multi-track playback.</p>"
                           f"<p>Cache: {self.service.cache.root}</p>"
                           "<p><b>Shortcuts:</b> Space play/pause · ←/→ seek 5 s · Home start · "
-                          "1-9 mute track · Shift+1-9 solo track · Ctrl+O open · Ctrl+E export</p>")
+                          "1-9 mute track · Shift+1-9 solo track · Ctrl+H home · Ctrl+O open · Ctrl+E export</p>")
 
     # ======================================================= drag/drop
     def dragEnterEvent(self, e) -> None:
         if e.mimeData().hasUrls() and any(
             u.toLocalFile().lower().endswith(READ_EXTENSIONS) for u in e.mimeData().urls()
         ):
+            self.landing_page.set_drag_active(True)
             e.acceptProposedAction()
 
+    def dragLeaveEvent(self, e) -> None:
+        self.landing_page.set_drag_active(False)
+        super().dragLeaveEvent(e)
+
     def dropEvent(self, e) -> None:
+        self.landing_page.set_drag_active(False)
         for u in e.mimeData().urls():
             p = u.toLocalFile()
             if p.lower().endswith(READ_EXTENSIONS):
