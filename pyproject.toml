@@ -4,16 +4,17 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bandlizer"
-version = "0.1.1"
+version = "0.1.2"
 description = "Offline desktop stem splitter, synchronized multi-track studio, and Bandle playlist guessing game."
 readme = "README.md"
 license = "MIT"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 authors = [{ name = "Omer Naftali" }]
 keywords = ["audio", "stems", "source separation", "demucs", "music", "bandle", "qt"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -31,7 +32,8 @@ dependencies = [
     "torch>=2.0",
     "demucs-infer>=4.4",
     "transformers>=4.40",
-    "spotdl>=4.4",
+    "yt-dlp>=2024.10",
+    "imageio-ffmpeg>=0.5",
 ]
 
 [project.optional-dependencies]

@@ -23,7 +23,7 @@ Bandlizer is a pip-installable PySide6 desktop application (`src/` layout, Hatch
 | `src/bandlizer/service.py` | `SeparationService`: orchestrates hash → cache lookup → decode → separate → AST tag `other` → atomic cache store, plus `load_cached(entry)`. |
 | `src/bandlizer/separation/` | `base.py` (`Separator` protocol, `CancelToken`, `SeparationCancelled`) and `demucs_backend.py` (`DemucsSeparator` via `demucs-infer` with segment progress callbacks and CUDA OOM → CPU fallback). |
 | `src/bandlizer/tagging.py` | Lazy-loaded offline `InstrumentTagger` (`MIT/ast-finetuned-audioset-10-10-0.4593` via `transformers`) with curated AudioSet instrument whitelist and parent-label suppression. Best-effort: failures never break separation. |
-| `src/bandlizer/spotify.py` | Single Spotify track URL parser, `Artist - Track` metadata lookup (`HTMLParser` on `music:musician_description` / `og:title` + oEmbed fallback), and silent Windows `spotdl` subprocess runner. |
+| `src/bandlizer/spotify.py` | Single Spotify track URL parser, `Artist - Track` metadata lookup (`HTMLParser` on `music:musician_description` / `og:title` + oEmbed fallback), and in-process `yt-dlp` + `imageio-ffmpeg` downloader (with `CREATE_NO_WINDOW`). |
 | `src/bandlizer/playlist.py` | Zero-auth playlist/album extractor (Spotify embed `__NEXT_DATA__`, Deezer API, Apple Music, YouTube) and 30-second MP3 preview resolver (Spotify `audioPreview` → Deezer public Search API fallback). |
 | `src/bandlizer/bandle.py` | Pure-Python `BandleRound` & `BandleSession` state machine, autocomplete `rank_suggestions`, and `make_muffled_vocals` (FFT-YIN pitch-tracked pure warm-tone resynthesizer so zero voice/lyrics are heard). |
 | `src/bandlizer/playback/` | `mixer.py` (pure-numpy lock-protected `Mixer` with single shared `position` playhead and click-free gain ramps) and `player.py` (`sounddevice.OutputStream` kept running continuously, fading to silence on pause). |
@@ -49,7 +49,7 @@ Bandlizer is a pip-installable PySide6 desktop application (`src/` layout, Hatch
 
 ## Solved Windows / Qt Gotchas (Do Not Regress!)
 
-- **Silent `spotdl` subprocesses:** `spotdl` internally spawns `ffmpeg` via both `subprocess.Popen` AND `asyncio.create_subprocess_exec`. `_WIN_QUIET_SPOTDL` in `spotify.py` monkey-patches both inside the child process to inject `CREATE_NO_WINDOW`, preventing 1-second console flashes.
+- **Silent `ffmpeg` conversion:** `_convert_to_mp3` in `spotify.py` uses `imageio_ffmpeg.get_ffmpeg_exe()` with `CREATE_NO_WINDOW` on Windows so converting `yt-dlp` downloads never flashes a console window.
 - **Skip button & search dropdown:** Keep `Skip` on the top horizontal row next to `Guess` (above `GuessInput.popup`), never below the popup — otherwise `FocusOut` collapses the popup before `mouseRelease` and swallows the click.
 - **Qt `&` mnemonics:** Escape literal ampersands in `QPushButton` labels as `&&` (e.g. `"Give Up && Reveal"`).
 - **Windows Taskbar icon & pinning:** Always call `set_windows_app_id()` (`Bandlizer.Desktop.App`) BEFORE creating `QApplication`, and stamp the exact same `AppUserModelID` onto `.lnk` shortcuts in `desktop.py`.

@@ -1,4 +1,4 @@
-"""Download a Spotify track locally via ``spotdl`` so Bandlizer can separate it."""
+"""Download a Spotify track locally via Spotify metadata + ``yt-dlp``."""
 
 from __future__ import annotations
 
@@ -22,10 +22,11 @@ _TRACK_URL_RE = re.compile(
 )
 _TRACK_URI_RE = re.compile(r"^spotify:track:([A-Za-z0-9]{22})$", re.IGNORECASE)
 _COLLECTION_RE = re.compile(r"open\.spotify\.com/(?:intl-[a-z-]+/)?(album|playlist|artist)/", re.IGNORECASE)
+_INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
 class SpotifyDownloadError(RuntimeError):
-    """Raised when a Spotify URL is invalid or spotdl fails to download it."""
+    """Raised when a Spotify URL is invalid or audio download fails."""
 
 
 def parse_spotify_track_url(raw: str) -> tuple[str, str]:
@@ -48,8 +49,8 @@ def parse_spotify_track_url(raw: str) -> tuple[str, str]:
     )
 
 
-def spotdl_available() -> bool:
-    return importlib.util.find_spec("spotdl") is not None
+def ytdlp_available() -> bool:
+    return importlib.util.find_spec("yt_dlp") is not None
 
 
 class _SpotifyMetaParser(HTMLParser):
@@ -67,7 +68,7 @@ class _SpotifyMetaParser(HTMLParser):
             self.meta[key] = val.strip()
 
 
-def fetch_spotify_title(canonical_url: str, timeout: float = 3.0) -> str | None:
+def fetch_spotify_title(canonical_url: str, timeout: float = 4.0) -> str | None:
     """Best-effort lookup of ``Artist - Track`` from Spotify's public track metadata."""
     try:
         req = urllib.request.Request(canonical_url, headers={"User-Agent": "Mozilla/5.0"})
@@ -100,86 +101,42 @@ def fetch_spotify_title(canonical_url: str, timeout: float = 3.0) -> str | None:
         return None
 
 
-def _subprocess_kwargs() -> dict:
-    kwargs: dict = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-    }
+def _sanitize_filename(name: str) -> str:
+    clean = _INVALID_FILENAME_RE.sub(" ", name).strip(" .")
+    return re.sub(r"\s+", " ", clean) or "track"
+
+
+def _find_ffmpeg() -> str:
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception as exc:  # noqa: BLE001
+        raise SpotifyDownloadError(
+            "Audio converter (ffmpeg) not found. Install imageio-ffmpeg:\n"
+            "  pip install imageio-ffmpeg"
+        ) from exc
+
+
+def _convert_to_mp3(src: Path, dst: Path) -> None:
+    ffmpeg = _find_ffmpeg()
+    tmp = dst.with_suffix(".tmp.mp3")
+    kwargs: dict = {"capture_output": True, "text": True}
     if sys.platform == "win32":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    return kwargs
-
-
-def _has_ffmpeg() -> bool:
-    if shutil.which("ffmpeg"):
-        return True
-    spotdl_dir = Path.home() / ".spotdl"
-    return (spotdl_dir / "ffmpeg.exe").is_file() or (spotdl_dir / "ffmpeg").is_file()
-
-
-_WIN_QUIET_SPOTDL = (
-    "import asyncio, runpy, subprocess, sys\n"
-    "_FLAG = subprocess.CREATE_NO_WINDOW\n"
-    "_orig_popen = subprocess.Popen\n"
-    "class _QuietPopen(_orig_popen):\n"
-    "    def __init__(self, *a, **kw):\n"
-    "        kw['creationflags'] = kw.get('creationflags', 0) | _FLAG\n"
-    "        super().__init__(*a, **kw)\n"
-    "subprocess.Popen = _QuietPopen\n"
-    "_orig_exec = asyncio.create_subprocess_exec\n"
-    "async def _quiet_exec(*a, **kw):\n"
-    "    kw['creationflags'] = kw.get('creationflags', 0) | _FLAG\n"
-    "    return await _orig_exec(*a, **kw)\n"
-    "asyncio.create_subprocess_exec = _quiet_exec\n"
-    "sys.argv = ['spotdl', *sys.argv[1:]]\n"
-    "runpy.run_module('spotdl', run_name='__main__')\n"
-)
-
-
-def _run_spotdl(
-    args: list[str],
-    progress: ProgressCallback,
-    cancel: CancelToken,
-    status_prefix: str,
-) -> list[str]:
-    if sys.platform == "win32":
-        # Patch subprocess.Popen inside spotdl so nested ffmpeg/yt-dlp calls
-        # also inherit CREATE_NO_WINDOW and never flash a console window.
-        cmd = [sys.executable, "-c", _WIN_QUIET_SPOTDL, *args]
-    else:
-        cmd = [sys.executable, "-m", "spotdl", *args]
-    proc = subprocess.Popen(cmd, **_subprocess_kwargs())
-    lines: list[str] = []
-    assert proc.stdout is not None
-    try:
-        for raw_line in proc.stdout:
-            if cancel.cancelled:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                raise SeparationCancelled()
-            line = raw_line.strip()
-            if line:
-                lines.append(line)
-                # Surface concise, readable status lines to the progress card
-                if any(k in line.lower() for k in ("found", "download", "skip", "convert", "ffmpeg")):
-                    progress(None, f"{status_prefix}: {line[:90]}")
-        rc = proc.wait()
-    except BaseException:
-        if proc.poll() is None:
-            proc.terminate()
-        raise
-
-    cancel.raise_if_cancelled()
-    if rc != 0:
-        tail = "\n".join(lines[-6:]) if lines else f"spotdl exited with code {rc}"
-        raise SpotifyDownloadError(f"spotdl failed:\n{tail}")
-    return lines
+    res = subprocess.run(
+        [ffmpeg, "-y", "-i", str(src), "-vn", "-c:a", "libmp3lame", "-b:a", "192k", str(tmp)],
+        **kwargs,
+    )
+    if res.returncode != 0 or not tmp.is_file():
+        tmp.unlink(missing_ok=True)
+        err = (res.stderr or res.stdout or "").strip().splitlines()
+        tail = "\n".join(err[-4:]) if err else f"ffmpeg exited with code {res.returncode}"
+        raise SpotifyDownloadError(f"Failed to convert audio to MP3:\n{tail}")
+    tmp.replace(dst)
 
 
 def download_spotify_track(
@@ -189,7 +146,7 @@ def download_spotify_track(
     cancel: CancelToken | None = None,
     force: bool = False,
 ) -> Path:
-    """Download a Spotify track via spotdl and return the local MP3 path."""
+    """Resolve a Spotify track's title/artist and download audio locally via ``yt-dlp``."""
     report = progress or (lambda f, m: None)
     cancel = cancel or CancelToken()
 
@@ -204,29 +161,77 @@ def download_spotify_track(
             report(None, f"Using cached download: {existing[0].name}")
             return existing[0]
 
-    if not spotdl_available():
+    if not ytdlp_available():
         raise SpotifyDownloadError(
-            "spotdl is not installed in this environment.\n"
-            "Install it with:  pip install spotdl"
+            "yt-dlp is not installed in this environment.\n"
+            "Install it with:  pip install yt-dlp"
         )
 
     cancel.raise_if_cancelled()
-    if not _has_ffmpeg():
-        report(None, "Setting up audio converter (first time only)...")
-        _run_spotdl(["--download-ffmpeg"], report, cancel, "Setup")
-
-    report(None, "Fetching track from Spotify...")
-    _run_spotdl(
-        ["download", canonical_url, "--output", str(track_dir), "--format", "mp3"],
-        report,
-        cancel,
-        "Downloading",
-    )
-
-    mp3s = sorted(track_dir.glob("*.mp3"), key=lambda p: p.stat().st_mtime, reverse=True)
-    if not mp3s:
+    report(None, "Looking up track on Spotify...")
+    display_name = fetch_spotify_title(canonical_url)
+    if not display_name:
         raise SpotifyDownloadError(
-            "spotdl finished without producing an MP3 file. "
-            "The track may be unavailable or region-restricted."
+            "Could not fetch track details from Spotify. Check your internet connection and link."
         )
-    return mp3s[0]
+
+    safe_name = _sanitize_filename(display_name)
+    final_mp3 = track_dir / f"{safe_name}.mp3"
+
+    import yt_dlp
+
+    def on_hook(d: dict) -> None:
+        cancel.raise_if_cancelled()
+        status = d.get("status")
+        if status == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            done = d.get("downloaded_bytes") or 0
+            if total > 0:
+                frac = min(max(done / total, 0.0), 0.99)
+                report(frac, f"Downloading audio... {frac * 100:.0f}%")
+            else:
+                report(None, "Downloading audio...")
+        elif status == "finished":
+            report(None, "Converting audio to MP3...")
+
+    raw_template = str(track_dir / "_raw.%(ext)s")
+    ydl_opts = {
+        "format": "bestaudio/best",
+        "outtmpl": raw_template,
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "noprogress": True,
+        "progress_hooks": [on_hook],
+    }
+
+    report(None, f"Searching audio for {display_name}...")
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(f"ytsearch1:{display_name} audio", download=True)
+    except SeparationCancelled:
+        for p in track_dir.glob("_raw.*"):
+            p.unlink(missing_ok=True)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        for p in track_dir.glob("_raw.*"):
+            p.unlink(missing_ok=True)
+        raise SpotifyDownloadError(f"Audio download failed: {exc}") from exc
+
+    cancel.raise_if_cancelled()
+    raw_files = sorted(track_dir.glob("_raw.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not raw_files:
+        raise SpotifyDownloadError("No matching audio was downloaded for this track.")
+
+    raw_file = raw_files[0]
+    try:
+        if raw_file.suffix.lower() == ".mp3":
+            raw_file.replace(final_mp3)
+        else:
+            report(None, "Converting audio to MP3...")
+            _convert_to_mp3(raw_file, final_mp3)
+    finally:
+        for p in track_dir.glob("_raw.*"):
+            p.unlink(missing_ok=True)
+
+    return final_mp3

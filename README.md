@@ -9,7 +9,7 @@ Bandlizer is a local, pip-installable desktop application that splits songs into
 - **Sample-Locked Multi-Track Studio Mixer:** All stems mix inside a single real-time `sounddevice` callback sharing one playhead, with ramped gain changes (no clicks), interactive bar waveforms, mute (`M`), mute-others solo (`S`), per-track & master volume, **Reset Mix**, and export to WAV, FLAC, or MP3.
 - **Multiple Ways to Load Music:**
   - Drag-and-drop or open local audio files (MP3, WAV, FLAC, OGG, AIFF — no system ffmpeg required).
-  - Paste a **Spotify track link** directly on the Home screen (downloaded locally via `spotdl` with silent background subprocesses).
+  - Paste a **Spotify track link** directly on the Home screen (resolved via Spotify metadata and downloaded locally via `yt-dlp`).
   - Reopen any previously separated track instantly from **Recent Separations** (content-hashed local FLAC cache).
 - **Bandle Game Mode:** Paste any public **Spotify**, **Deezer**, **Apple Music**, or **YouTube / YouTube Music** playlist or album link (zero API keys required). Bandlizer picks a mystery track, separates it locally, and unlocks instruments one by one — including a pure-tone pitch-tracked **Muffled Vocals** stage right before **Vocals** — with searchable playlist autocomplete, streak tracking, album art reveal, and one-click handoff to the **Studio Mixer**.
 - **Desktop Integration:** Register Bandlizer in your Start Menu (and pin it to your Windows Taskbar with its official icon) with a single CLI command (`bandlizer --install-desktop`).
@@ -18,7 +18,7 @@ Bandlizer is a local, pip-installable desktop application that splits songs into
 
 ## Install
 
-Bandlizer requires Python 3.11 or newer.
+Bandlizer requires Python 3.10 or newer.
 
 ```bash
 pip install bandlizer
@@ -110,7 +110,7 @@ src/bandlizer/
   cache.py                 content-addressed FLAC stem cache with atomic writes
   audio_io.py              soundfile MP3/WAV/FLAC I/O, resampling, waveform peaks
   tagging.py               offline MIT AST instrument detector for the 'other' stem
-  spotify.py               Spotify track URL parser, metadata lookup & silent spotdl wrapper
+  spotify.py               Spotify track URL parser, metadata lookup & yt-dlp audio downloader
   playlist.py              zero-auth Spotify/Deezer/Apple/YouTube playlist & preview fetcher
   bandle.py                Bandle game state machine & FFT-YIN pure-tone Muffled Vocals DSP
   separation/

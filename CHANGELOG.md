@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-04
+
+### Changed
+- Replaced `spotdl` with `yt-dlp` + `imageio-ffmpeg` for Spotify track link loading — cuts ~35 transitive dependencies, removes `rich<14` / `uvicorn<0.24` dependency conflicts, restores Python 3.10+ compatibility, and adds real download percentage progress with zero Windows console flashes.
+
 ## [0.1.1] - 2026-12-04
 
 ### Changed
