@@ -176,14 +176,25 @@ class MainWindow(QMainWindow):
         brand_wrap.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         brand_wrap.setToolTip("Return to Home (Ctrl+H)")
         brand_wrap.clicked.connect(self.show_home)
-        bl = QHBoxLayout(brand_wrap)
-        bl.setContentsMargins(6, 2, 8, 2)
-        bl.setSpacing(8)
-        bl.addWidget(LogoMark(20))
+        bl = QVBoxLayout(brand_wrap)
+        bl.setContentsMargins(8, 3, 10, 3)
+        bl.setSpacing(0)
+        brand_top = QHBoxLayout()
+        brand_top.setContentsMargins(0, 0, 0, 0)
+        brand_top.setSpacing(7)
+        brand_top.addWidget(LogoMark(18))
         brand_text = QLabel("Bandlizer")
-        brand_text.setStyleSheet("font-size: 15px; font-weight: 800; color: #ffffff;")
-        bl.addWidget(brand_text)
-        brand_wrap.setFixedSize(118, 34)
+        brand_text.setStyleSheet("font-size: 14px; font-weight: 800; color: #ffffff;")
+        brand_top.addWidget(brand_text)
+        brand_ver = QLabel(f"v{__version__}")
+        brand_ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        brand_ver.setStyleSheet(
+            'font-family: "Cascadia Mono", "Consolas", monospace; '
+            "font-size: 9px; color: #6e778c;"
+        )
+        bl.addLayout(brand_top)
+        bl.addWidget(brand_ver)
+        brand_wrap.setFixedSize(118, 42)
 
         # Segmented Home / Mixer navigation
         nav_group = QFrame()
@@ -837,7 +848,12 @@ class MainWindow(QMainWindow):
 
         loaded = prepared.loaded
         b_names, b_stems, stage_order = prepare_bandle_stems(loaded.names, loaded.stems, loaded.sample_rate)
-        self.bandle_round = BandleRound(prepared.track, b_names, stage_order)
+        self.bandle_round = BandleRound(
+            prepared.track,
+            b_names,
+            stage_order,
+            playlist_tracks=self.bandle_session.playlist.tracks,
+        )
 
         self.mixer = Mixer(b_stems, b_names, loaded.sample_rate)
         self.mixer.set_master(self.master_slider.value() / 100.0)

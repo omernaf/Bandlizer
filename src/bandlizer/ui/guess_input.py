@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLineEdit,
@@ -74,7 +74,9 @@ class GuessInput(QWidget):
         self.clear()
 
     def clear(self) -> None:
+        self.line.blockSignals(True)
         self.line.clear()
+        self.line.blockSignals(False)
         self.popup.clear()
         self.popup.hide()
 
@@ -86,8 +88,13 @@ class GuessInput(QWidget):
         self.skip_btn.setToolTip(tooltip)
 
     def _on_skip_clicked(self) -> None:
+        self.line.clearFocus()
         self.clear()
         self.skipRequested.emit()
+
+    def _hide_if_unfocused(self) -> None:
+        if not self.line.hasFocus():
+            self.popup.hide()
 
     # ------------------------------------------------------------------
     def _refresh_list(self, text: str) -> None:
@@ -129,7 +136,8 @@ class GuessInput(QWidget):
             if etype == QEvent.Type.FocusIn:
                 self._refresh_list(self.line.text())
             elif etype == QEvent.Type.FocusOut:
-                self.popup.hide()
+                # Delay hiding slightly so clicks on buttons below the dropdown still register
+                QTimer.singleShot(120, self._hide_if_unfocused)
             elif etype == QEvent.Type.KeyPress:
                 key = event.key()
                 if key == Qt.Key.Key_Down and self.popup.count() > 0:

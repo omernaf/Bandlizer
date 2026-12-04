@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Bandle mode now highlights wrong guesses by the same artist in orange with `"Same artist!"` feedback instead of a red `✕`.
+
+### Changed
+- Moved the version label (`v0.1.3`) into the top-left **Bandlizer** Home button.
+- Renamed Bandle's `"Next Mystery Song →"` button to `"Play Next →"`.
+
+### Fixed
+- Fixed Bandle's Skip button & search dropdown interaction (`GuessInput.clear()` no longer re-opens the dropdown while focused, and `FocusOut` delays hiding briefly so clicks never miss).
+
 ## [0.1.3] - 2026-12-04
 
 ### Added

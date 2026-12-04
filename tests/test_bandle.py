@@ -141,3 +141,12 @@ def test_muffled_vocals_stage_inserted_before_vocals_and_swapped_off():
     active_names = [names[i] for i in rnd.unlocked_stem_indices]
     assert "vocals" in active_names
     assert MUFFLED_VOCALS_NAME not in active_names
+
+
+def test_same_artist_guess_flag():
+    tracks = _tracks()  # tracks[1]=Billie Jean (MJ), tracks[2]=Beat It (MJ), tracks[3]=Nirvana
+    rnd = BandleRound(tracks[1], ["drums", "bass", "vocals"], [0, 1, 2], playlist_tracks=tracks)
+    a1 = rnd.submit_guess("Beat It - Michael Jackson")
+    assert not a1.correct and a1.same_artist
+    a2 = rnd.submit_guess("Smells Like Teen Spirit - Nirvana")
+    assert not a2.correct and not a2.same_artist

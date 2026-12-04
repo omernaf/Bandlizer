@@ -257,7 +257,7 @@ class BandlePage(QWidget):
 
         rev_btns = QHBoxLayout()
         rev_btns.setSpacing(10)
-        self.next_btn = QPushButton("Next Mystery Song →")
+        self.next_btn = QPushButton("Play Next →")
         self.next_btn.setObjectName("PrimaryButton")
         self.next_btn.setFixedHeight(38)
         self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -369,7 +369,6 @@ class BandlePage(QWidget):
         self.reveal_card.hide()
         self.guess_card.show()
         self.refresh_round_state(audible_indices=set(rnd.unlocked_stem_indices))
-        self.guess_input.focus_input()
 
     def refresh_round_state(self, audible_indices: set[int]) -> None:
         rnd = self._round
@@ -424,17 +423,23 @@ class BandlePage(QWidget):
         for i, att in enumerate(rnd.attempts, 1):
             row = QFrame()
             if att.correct:
-                bg, border, icon, fg = "#132920", "#10b981", "✓", "#6ee7b7"
+                bg, border, fg = "#132920", "#10b981", "#6ee7b7"
+                body = f"✓  {att.text}"
+            elif att.same_artist:
+                bg, border, fg = "#2b2012", "#f59e0b", "#fcd34d"
+                body = f"Same artist!  ·  {att.text}"
             elif att.kind == "guess":
-                bg, border, icon, fg = "#2a161b", "#ef4444", "✕", "#fca5a5"
+                bg, border, fg = "#2a161b", "#ef4444", "#fca5a5"
+                body = f"✕  {att.text}"
             else:
-                bg, border, icon, fg = "#1a1e2a", "#2c3347", "→", "#9ba3b8"
+                bg, border, fg = "#1a1e2a", "#2c3347", "#9ba3b8"
+                body = f"→  {att.text}"
             row.setStyleSheet(
                 f"background: {bg}; border: 1px solid {border}; border-radius: 7px;"
             )
             rl = QHBoxLayout(row)
             rl.setContentsMargins(12, 6, 12, 6)
-            lbl = QLabel(f"<b>#{i} {att.stage_stem.title()}</b>  ·  {icon}  {att.text}")
+            lbl = QLabel(f"<b>#{i} {att.stage_stem.title()}</b>  ·  {body}")
             lbl.setStyleSheet(f"color: {fg}; font-size: 12px; border: none; background: transparent;")
             rl.addWidget(lbl)
             self.attempts_layout.addWidget(row)

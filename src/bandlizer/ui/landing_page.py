@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from bandlizer import __version__
 from bandlizer.cache import CacheEntry
 from bandlizer.ui.icon import paint_logo_bars
 from bandlizer.ui.track_strip import color_for
@@ -190,23 +189,14 @@ class LandingPage(QWidget):
         hero_title.setStyleSheet("font-size: 28px; font-weight: 800; color: #ffffff; letter-spacing: 0.3px;")
         hero_row.addWidget(hero_title)
 
-        hero_ver = QLabel(f"v{__version__}")
-        hero_ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        hero_ver.setStyleSheet(
-            'font-family: "Cascadia Mono", "Consolas", monospace; '
-            "font-size: 11px; color: #646d82; margin-top: -2px;"
-        )
-
         hero_sub = QLabel("Split any song into studio stems locally — mix drums, bass, vocals & more in sample-locked sync.")
         hero_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         hero_sub.setWordWrap(True)
         hero_sub.setStyleSheet("font-size: 13px; color: #8b93a7;")
 
         hero_box = QVBoxLayout()
-        hero_box.setSpacing(4)
+        hero_box.setSpacing(6)
         hero_box.addLayout(hero_row)
-        hero_box.addWidget(hero_ver)
-        hero_box.addSpacing(2)
         hero_box.addWidget(hero_sub)
         col.addLayout(hero_box)
 

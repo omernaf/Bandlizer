@@ -243,12 +243,48 @@ def rank_suggestions(tracks: list[PlaylistTrack], query: str, limit: int = 50) -
     return [t for _, _, t in scored[:limit]]
 
 
+_ARTIST_SPLIT_RE = re.compile(r"\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b|\band\b)\s*", re.IGNORECASE)
+
+
+def _artist_tokens(artist: str) -> set[str]:
+    parts = _ARTIST_SPLIT_RE.split(artist or "")
+    return {_norm(p) for p in parts if _norm(p)}
+
+
+def is_same_artist_guess(
+    guess: str,
+    answer: PlaylistTrack,
+    playlist_tracks: list[PlaylistTrack] | None = None,
+) -> bool:
+    """Return True if a wrong guess is by the same artist as ``answer``."""
+    ans_artists = _artist_tokens(answer.artist)
+    if not ans_artists:
+        return False
+    g = _norm(guess)
+    if not g:
+        return False
+
+    # First check exact match against the playlist tracks to get the canonical artist
+    if playlist_tracks:
+        for tr in playlist_tracks:
+            if _norm(tr.display) == g or _norm(tr.title) == g:
+                return bool(ans_artists & _artist_tokens(tr.artist))
+
+    # Fallback: split "Title - Artist" and check the artist part
+    if " - " in guess:
+        lhs, rhs = guess.split(" - ", 1)
+        if ans_artists & (_artist_tokens(rhs) | _artist_tokens(lhs)):
+            return True
+    return False
+
+
 @dataclass
 class BandleAttempt:
     kind: Literal["guess", "skip", "giveup"]
     stage_stem: str
     text: str = ""
     correct: bool = False
+    same_artist: bool = False
 
 
 @dataclass
@@ -260,6 +296,7 @@ class BandleRound:
     attempts: list[BandleAttempt] = field(default_factory=list)
     finished: bool = False
     won: bool = False
+    playlist_tracks: list[PlaylistTrack] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if not self.stage_indices:
@@ -310,7 +347,8 @@ class BandleRound:
             self.unlocked_count = self.total_stages
             return att
 
-        att = BandleAttempt("guess", stem, guess_text.strip(), correct=False)
+        same_artist = is_same_artist_guess(guess_text, self.answer, self.playlist_tracks)
+        att = BandleAttempt("guess", stem, guess_text.strip(), correct=False, same_artist=same_artist)
         self.attempts.append(att)
         self._advance_after_miss()
         return att
