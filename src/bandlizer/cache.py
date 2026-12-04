@@ -16,7 +16,7 @@ import hashlib
 import json
 import shutil
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +43,7 @@ class CachedStems:
     stems: np.ndarray  # (n_stems, frames, channels) float32
     sample_rate: int
     directory: Path
+    stem_tags: dict[str, list[str]] = field(default_factory=dict)
 
 
 @dataclass
@@ -93,7 +94,9 @@ class StemCache:
             arrays.append(data)
         frames = min(a.shape[0] for a in arrays)
         stems = np.stack([a[:frames] for a in arrays])
-        return CachedStems(list(meta["stems"]), np.ascontiguousarray(stems), sr, directory)
+        raw_tags = meta.get("stem_tags") or {}
+        stem_tags = {str(k): [str(x) for x in v] for k, v in raw_tags.items() if isinstance(v, list)}
+        return CachedStems(list(meta["stems"]), np.ascontiguousarray(stems), sr, directory, stem_tags)
 
     def store(
         self,
@@ -103,6 +106,7 @@ class StemCache:
         stems: np.ndarray,
         sample_rate: int,
         source_name: str = "",
+        stem_tags: dict[str, list[str]] | None = None,
     ) -> Path:
         """Atomically write a cache entry (written to a temp dir, then renamed)."""
         final = self.entry_dir(digest, model)
@@ -122,6 +126,7 @@ class StemCache:
                 "frames": int(stems.shape[1]),
                 "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "bandlizer_version": __version__,
+                "stem_tags": stem_tags or {},
             }
             (tmp / MANIFEST).write_text(json.dumps(meta, indent=2), "utf-8")
             if final.exists():
@@ -131,6 +136,18 @@ class StemCache:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
         return final
+
+    def update_tags(self, directory: Path, stem_tags: dict[str, list[str]]) -> None:
+        """Persist detected instrument tags into an existing cache entry's manifest."""
+        manifest = directory / MANIFEST
+        if not manifest.is_file():
+            return
+        try:
+            meta = json.loads(manifest.read_text("utf-8"))
+            meta["stem_tags"] = stem_tags
+            manifest.write_text(json.dumps(meta, indent=2), "utf-8")
+        except (OSError, ValueError):
+            pass
 
     def size_bytes(self) -> int:
         return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())

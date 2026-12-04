@@ -34,12 +34,12 @@ def color_for(name: str, index: int) -> QColor:
 
 class TrackStrip(QFrame):
     muteToggled = Signal(int, bool)
-    soloToggled = Signal(int, bool)
+    soloRequested = Signal(int)
     volumeChanged = Signal(int, float)
     seekRequested = Signal(float)
 
     def __init__(self, index: int, name: str, peaks: np.ndarray, reference: float | None = None,
-                 parent: QWidget | None = None):
+                 tags: list[str] | None = None, parent: QWidget | None = None):
         super().__init__(parent)
         self.index = index
         self.name = name
@@ -75,8 +75,11 @@ class TrackStrip(QFrame):
         self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.solo_btn = QPushButton("S")
-        self.solo_btn.setCheckable(True)
-        self.solo_btn.setToolTip(f"Solo (Shift+{index + 1})" if index < 9 else "Solo")
+        self.solo_btn.setCheckable(False)
+        self.solo_btn.setToolTip(
+            f"Solo — mute all other tracks (Shift+{index + 1})" if index < 9
+            else "Solo — mute all other tracks"
+        )
         self.solo_btn.setObjectName("SoloButton")
         self.solo_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
@@ -109,8 +112,15 @@ class TrackStrip(QFrame):
 
         left = QVBoxLayout()
         left.setContentsMargins(0, 4, 0, 4)
-        left.setSpacing(8)
+        left.setSpacing(6 if tags else 8)
         left.addLayout(hdr)
+        if tags:
+            tag_text = " · ".join(tags)
+            tags_lbl = QLabel(tag_text)
+            tags_lbl.setStyleSheet("font-size: 11px; color: #8b93a7;")
+            tags_lbl.setWordWrap(True)
+            tags_lbl.setToolTip(f"Detected in {name}: {', '.join(tags)}")
+            left.addWidget(tags_lbl)
         left.addLayout(ctrl_row)
         left_w = QWidget()
         left_w.setLayout(left)
@@ -127,7 +137,7 @@ class TrackStrip(QFrame):
         row.addWidget(self.wave, 1)
 
         self.mute_btn.toggled.connect(lambda on: self.muteToggled.emit(self.index, on))
-        self.solo_btn.toggled.connect(lambda on: self.soloToggled.emit(self.index, on))
+        self.solo_btn.clicked.connect(lambda: self.soloRequested.emit(self.index))
         self.volume.valueChanged.connect(self._on_volume)
         self.volume.mouseDoubleClickEvent = lambda _e: self.volume.setValue(100)
         self.wave.seekRequested.connect(self.seekRequested)
@@ -141,5 +151,4 @@ class TrackStrip(QFrame):
 
     def reset(self) -> None:
         self.mute_btn.setChecked(False)
-        self.solo_btn.setChecked(False)
         self.volume.setValue(100)

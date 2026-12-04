@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from bandlizer.cache import CacheEntry
+from bandlizer.ui.icon import paint_logo_bars
 from bandlizer.ui.track_strip import color_for
 
 
@@ -29,13 +30,6 @@ def _fmt_duration(seconds: float) -> str:
 class LogoMark(QWidget):
     """Crisp 4-bar stem equalizer mark used on the landing hero and header."""
 
-    BARS = [
-        (0.58, QColor("#f43f5e")),  # drums
-        (0.92, QColor("#a855f7")),  # bass
-        (0.74, QColor("#38bdf8")),  # other
-        (0.46, QColor("#fbbf24")),  # vocals
-    ]
-
     def __init__(self, size: int = 28, parent: QWidget | None = None):
         super().__init__(parent)
         self.setFixedSize(size, size)
@@ -43,18 +37,7 @@ class LogoMark(QWidget):
     def paintEvent(self, _e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = self.width(), self.height()
-        pad = w * 0.10
-        gap = w * 0.09
-        bar_w = (w - 2 * pad - 3 * gap) / 4.0
-        r = bar_w / 2.0
-        p.setPen(Qt.PenStyle.NoPen)
-        for i, (frac, color) in enumerate(self.BARS):
-            bh = max(bar_w, (h - 2 * pad) * frac)
-            x = pad + i * (bar_w + gap)
-            y = (h - bh) / 2.0
-            p.setBrush(color)
-            p.drawRoundedRect(QRectF(x, y, bar_w, bh), r, r)
+        paint_logo_bars(p, QRectF(0, 0, self.width(), self.height()))
         p.end()
 
 

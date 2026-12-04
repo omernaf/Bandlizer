@@ -234,7 +234,11 @@ QPushButton#MuteButton:checked {
     border-color: #f87171;
     color: #ffffff;
 }
-QPushButton#SoloButton:checked {
+QPushButton#SoloButton:hover {
+    border-color: #f59e0b;
+    color: #fbbf24;
+}
+QPushButton#SoloButton:pressed {
     background: #f59e0b;
     border-color: #fbbf24;
     color: #0f1117;

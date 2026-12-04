@@ -59,10 +59,12 @@ class CacheLoadWorker(QThread):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, service: SeparationService, entry: CacheEntry, parent: QObject | None = None):
+    def __init__(self, service: SeparationService, entry: CacheEntry, device: str = "auto",
+                 parent: QObject | None = None):
         super().__init__(parent)
         self.service = service
         self.entry = entry
+        self.device = device
 
     def cancel(self) -> None:
         pass
@@ -72,6 +74,7 @@ class CacheLoadWorker(QThread):
             track = self.service.load_cached(
                 self.entry,
                 progress=lambda f, m: self.progress.emit(f, m),
+                device=self.device,
             )
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc()

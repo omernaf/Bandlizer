@@ -26,6 +26,7 @@ dependencies = [
     "platformdirs>=3.0",
     "torch>=2.0",
     "demucs-infer>=4.4",
+    "transformers>=4.40",
 ]
 
 [project.optional-dependencies]
@@ -42,3 +43,4 @@ packages = ["src/bandlizer"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]

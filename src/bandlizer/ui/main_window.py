@@ -34,6 +34,7 @@ from bandlizer.playback.mixer import Mixer
 from bandlizer.playback.player import Player
 from bandlizer.service import LoadedTrack, SeparationService
 from bandlizer.ui.export_dialog import ExportDialog
+from bandlizer.ui.icon import build_app_icon, set_windows_app_id
 from bandlizer.ui.landing_page import LandingPage, LogoMark
 from bandlizer.ui.track_strip import TrackStrip
 from bandlizer.ui.workers import (
@@ -76,6 +77,7 @@ class MainWindow(QMainWindow):
     def __init__(self, service: SeparationService | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(build_app_icon())
         self.resize(1140, 720)
         self.setMinimumSize(860, 560)
         self.setAcceptDrops(True)
@@ -499,7 +501,7 @@ class MainWindow(QMainWindow):
             return
         self._prepare_for_load(entry.source_name)
         self.cancel_btn.setEnabled(False)
-        self.worker = CacheLoadWorker(self.service, entry, parent=self)
+        self.worker = CacheLoadWorker(self.service, entry, device=self.device_combo.currentData(), parent=self)
         self._start_worker()
 
     def _prepare_for_load(self, display_name: str) -> None:
@@ -549,9 +551,9 @@ class MainWindow(QMainWindow):
         all_peaks = [compute_peaks(s) for s in track.stems]
         reference = max((float(p.max()) for p in all_peaks), default=0.0)
         for i, name in enumerate(track.names):
-            strip = TrackStrip(i, name, all_peaks[i], reference)
+            strip = TrackStrip(i, name, all_peaks[i], reference, tags=track.stem_tags.get(name))
             strip.muteToggled.connect(self._on_mute)
-            strip.soloToggled.connect(self._on_solo)
+            strip.soloRequested.connect(self._on_solo)
             strip.volumeChanged.connect(lambda idx, v: self.mixer and self.mixer.set_volume(idx, v))
             strip.seekRequested.connect(self._seek_fraction)
             self.tracks_layout.addWidget(strip)
@@ -664,10 +666,10 @@ class MainWindow(QMainWindow):
             self.mixer.set_muted(idx, on)
             self._refresh_audible()
 
-    def _on_solo(self, idx: int, on: bool) -> None:
-        if self.mixer:
-            self.mixer.set_soloed(idx, on)
-            self._refresh_audible()
+    def _on_solo(self, idx: int) -> None:
+        """Unmute the chosen track and force-mute all other tracks."""
+        for i, strip in enumerate(self.strips):
+            strip.mute_btn.setChecked(i != idx)
 
     def _refresh_audible(self) -> None:
         if not self.mixer:
@@ -702,9 +704,10 @@ class MainWindow(QMainWindow):
         elif Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
             i = key - Qt.Key.Key_1
             if i < len(self.strips):
-                btn = (self.strips[i].solo_btn if e.modifiers() & Qt.KeyboardModifier.ShiftModifier
-                       else self.strips[i].mute_btn)
-                btn.toggle()
+                if e.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                    self.strips[i].solo_btn.click()
+                else:
+                    self.strips[i].mute_btn.toggle()
         else:
             super().keyPressEvent(e)
 
@@ -805,8 +808,10 @@ class MainWindow(QMainWindow):
 
 def run_app(argv: list[str]) -> int:
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
+    set_windows_app_id()
     app = QApplication.instance() or QApplication(argv)
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(build_app_icon())
     app.setStyle("Fusion")
     from bandlizer.ui.theme import apply_dark_theme
 
