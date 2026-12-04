@@ -18,18 +18,17 @@ Bandlizer is a local, pip-installable desktop application that splits songs into
 
 ## Install
 
-Bandlizer requires Python 3.10 or newer (3.11+ for the optional `spotify` extra).
+Bandlizer requires Python 3.11 or newer.
 
 ```bash
-pip install .                      # core app (local files, Studio Mixer, Bandle mode)
-pip install ".[spotify]"           # also enable single Spotify track links via spotdl
+pip install bandlizer
 ```
 
 > **GPU acceleration (NVIDIA):** on Windows and Linux, the default PyPI `torch` wheel may be CPU-only. Install a CUDA build of PyTorch **first**, then Bandlizer:
 >
 > ```bash
 > pip install torch --index-url https://download.pytorch.org/whl/cu128
-> pip install ".[spotify]"
+> pip install bandlizer
 > ```
 > The **Device** selector in the header shows available GPUs.
 
@@ -141,6 +140,6 @@ src/bandlizer/
 ## Development
 
 ```bash
-pip install -e ".[dev,spotify]"
+pip install -e ".[dev]"
 pytest
 ```

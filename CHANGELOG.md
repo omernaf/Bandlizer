@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-04
+
+### Changed
+- Included `spotdl` in core dependencies by default so `pip install bandlizer` works with Spotify track links out of the box (removed the `[spotify]` extra; minimum Python version is now 3.11).
+
 ## [0.1.0] - 2026-12-04
 
 Initial release of Bandlizer — an offline, pip-installable desktop stem splitter, synchronized multi-track player, and Bandle playlist guessing game.

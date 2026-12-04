@@ -207,7 +207,7 @@ def download_spotify_track(
     if not spotdl_available():
         raise SpotifyDownloadError(
             "spotdl is not installed in this environment.\n"
-            'Install it with:  pip install "bandlizer[spotify]"'
+            "Install it with:  pip install spotdl"
         )
 
     cancel.raise_if_cancelled()
