@@ -1128,7 +1128,29 @@ class MainWindow(QMainWindow):
         super().closeEvent(e)
 
 
-def run_app(argv: list[str]) -> int:
+def _dispatch_initial_target(win: MainWindow, target: str) -> None:
+    p = Path(target)
+    if p.is_file():
+        win.open_file(p)
+        return
+    lower = target.lower()
+    if any(k in lower for k in ("/playlist/", "/album/", "list=", "spotify:playlist:", "spotify:album:")):
+        win.start_bandle_playlist(target)
+        return
+    if "spotify.com/track/" in lower or lower.startswith("spotify:track:"):
+        win.open_spotify_url(target)
+        return
+    QMessageBox.warning(win, "Could not open target", f"File or URL not recognized:\n{target}")
+
+
+def run_app(
+    argv: list[str],
+    *,
+    initial_target: str | None = None,
+    initial_bandle: str | None = None,
+    initial_model: str | None = None,
+    initial_device: str | None = None,
+) -> int:
     os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
     set_windows_app_id()
     app = QApplication.instance() or QApplication(argv)
@@ -1139,8 +1161,22 @@ def run_app(argv: list[str]) -> int:
 
     apply_dark_theme(app)
     win = MainWindow()
+    if initial_model:
+        idx = win.model_combo.findData(initial_model)
+        if idx >= 0:
+            win.model_combo.setCurrentIndex(idx)
+    if initial_device:
+        idx = win.device_combo.findData(initial_device)
+        if idx >= 0:
+            win.device_combo.setCurrentIndex(idx)
     win.show()
-    files = [a for a in argv[1:] if Path(a).is_file()]
-    if files:
-        QTimer.singleShot(0, lambda: win.open_file(Path(files[0])))
+
+    if initial_bandle:
+        QTimer.singleShot(0, lambda: win.start_bandle_playlist(initial_bandle))
+    elif initial_target:
+        QTimer.singleShot(0, lambda: _dispatch_initial_target(win, initial_target))
+    else:
+        files = [a for a in argv[1:] if Path(a).is_file()]
+        if files:
+            QTimer.singleShot(0, lambda: win.open_file(Path(files[0])))
     return app.exec()
