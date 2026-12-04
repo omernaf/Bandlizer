@@ -53,9 +53,9 @@ class _StageChip(QPushButton):
         self._refresh_visual()
 
     def _refresh_visual(self) -> None:
-        title = self.stem_name.capitalize()
+        title = self.stem_name.title()
+        sub = f" ({self.hint})" if self.hint else ""
         if self._unlocked:
-            sub = f" ({self.hint})" if self.hint else ""
             label = f"{self.stage_num}. {title}{sub}"
             if self.isChecked():
                 border = self._color.name()
@@ -67,7 +67,7 @@ class _StageChip(QPushButton):
                 fg = "#677085"
             self.setToolTip(f"Click to mute/unmute {title}")
         else:
-            label = f"{self.stage_num}. 🔒 {title}"
+            label = f"{self.stage_num}. 🔒 {title}{sub}"
             border = "#1e2330"
             bg = "#10131a"
             fg = "#4f5669"
@@ -213,14 +213,12 @@ class BandlePage(QWidget):
 
         self.guess_input = GuessInput()
         self.guess_input.guessSubmitted.connect(self.guessSubmitted)
+        self.guess_input.skipRequested.connect(self.skipRequested)
         gc.addWidget(self.guess_input)
 
         act_row = QHBoxLayout()
         act_row.setSpacing(10)
-        self.skip_btn = QPushButton("Skip → Unlock Next Instrument")
-        self.skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.skip_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.skip_btn.clicked.connect(self.skipRequested)
+        act_row.addStretch(1)
 
         self.give_up_btn = QPushButton("Give Up && Reveal")
         self.give_up_btn.setObjectName("DangerGhostButton")
@@ -228,7 +226,6 @@ class BandlePage(QWidget):
         self.give_up_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.give_up_btn.clicked.connect(self.giveUpRequested)
 
-        act_row.addWidget(self.skip_btn, 1)
         act_row.addWidget(self.give_up_btn)
         gc.addLayout(act_row)
         col.addWidget(self.guess_card)
@@ -379,7 +376,7 @@ class BandlePage(QWidget):
         if rnd is None:
             return
 
-        unlocked_set = set(rnd.unlocked_stem_indices)
+        unlocked_set = rnd.revealed_stage_indices
         for stage_i, chip in enumerate(self._chips):
             is_unlocked = chip.stem_index in unlocked_set
             is_current = (not rnd.finished) and (stage_i == rnd.unlocked_count - 1)
@@ -399,14 +396,14 @@ class BandlePage(QWidget):
             self.reveal_title.setText(rnd.answer.title)
             self.reveal_artist.setText(rnd.answer.artist)
         else:
-            cur_name = rnd.current_stage_stem.capitalize()
+            cur_name = rnd.current_stage_stem.title()
             self.stage_label.setText(f"Stage {rnd.unlocked_count} of {rnd.total_stages}  ·  + {cur_name}")
             self.stage_hint.setText("Click unlocked chips to toggle individual instruments")
             if rnd.unlocked_count < rnd.total_stages:
-                nxt_name = rnd.stem_names[rnd.stage_indices[rnd.unlocked_count]].capitalize()
-                self.skip_btn.setText(f"Skip → Unlock {nxt_name}")
+                nxt_name = rnd.stem_names[rnd.stage_indices[rnd.unlocked_count]].title()
+                self.guess_input.set_skip_label("Skip →", f"Skip and unlock {nxt_name}")
             else:
-                self.skip_btn.setText("Skip (Final Stage)")
+                self.guess_input.set_skip_label("Skip", "Skip final stage and reveal song")
 
         self._rebuild_attempts()
         self._update_composite_waveform(audible_indices)
@@ -437,7 +434,7 @@ class BandlePage(QWidget):
             )
             rl = QHBoxLayout(row)
             rl.setContentsMargins(12, 6, 12, 6)
-            lbl = QLabel(f"<b>#{i} {att.stage_stem.capitalize()}</b>  ·  {icon}  {att.text}")
+            lbl = QLabel(f"<b>#{i} {att.stage_stem.title()}</b>  ·  {icon}  {att.text}")
             lbl.setStyleSheet(f"color: {fg}; font-size: 12px; border: none; background: transparent;")
             rl.addWidget(lbl)
             self.attempts_layout.addWidget(row)

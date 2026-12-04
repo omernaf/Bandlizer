@@ -279,7 +279,7 @@ class LandingPage(QWidget):
         b_hdr = QHBoxLayout()
         b_title = QLabel("Bandle Game Mode")
         b_title.setStyleSheet("font-size: 15px; font-weight: 800; color: #ffffff;")
-        b_pill = QLabel("30s Preview · One Instrument at a Time")
+        b_pill = QLabel("One Instrument at a Time")
         b_pill.setStyleSheet(
             "background: #2b2136; border: 1px solid #4a355e; border-radius: 9px; "
             "color: #fbbf24; font-size: 11px; font-weight: 600; padding: 2px 10px;"
@@ -292,7 +292,7 @@ class LandingPage(QWidget):
 
         b_sub = QLabel(
             "Paste a Spotify, Deezer, Apple Music, or YouTube playlist link. "
-            "Bandlizer picks a mystery track, separates its 30-second preview, and unlocks instruments one by one."
+            "Bandlizer picks a mystery track, separates its instruments locally, and unlocks them one by one."
         )
         b_sub.setWordWrap(True)
         b_sub.setStyleSheet("font-size: 12px; color: #9ba3b8;")

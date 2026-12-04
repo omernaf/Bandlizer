@@ -94,6 +94,7 @@ class SeparationService:
         progress: ProgressCallback | None = None,
         cancel: CancelToken | None = None,
         force: bool = False,
+        hidden: bool = False,
     ) -> LoadedTrack:
         path = Path(path)
         report = progress or (lambda f, m: None)
@@ -134,7 +135,7 @@ class SeparationService:
 
         report(None, "Saving stems to cache...")
         entry = self.cache.store(digest, model, result.names, result.stems, result.sample_rate,
-                                 source_name=path.name, stem_tags=stem_tags)
+                                 source_name=path.name, stem_tags=stem_tags, hidden=hidden)
         report(1.0, "Separation complete")
         return LoadedTrack(path, model, result.names, result.stems, result.sample_rate, False,
                            entry, time.perf_counter() - t0,

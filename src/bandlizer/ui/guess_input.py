@@ -18,9 +18,10 @@ from bandlizer.playlist import PlaylistTrack
 
 
 class GuessInput(QWidget):
-    """Search box with live inline autocomplete dropdown over the loaded playlist."""
+    """Search box with inline autocomplete dropdown, Guess, and Skip buttons on one row."""
 
     guessSubmitted = Signal(str)
+    skipRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -36,16 +37,24 @@ class GuessInput(QWidget):
         self.guess_btn = QPushButton("Guess")
         self.guess_btn.setObjectName("PrimaryButton")
         self.guess_btn.setFixedHeight(40)
-        self.guess_btn.setMinimumWidth(96)
+        self.guess_btn.setMinimumWidth(92)
         self.guess_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.guess_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.guess_btn.clicked.connect(self._submit_current)
+
+        self.skip_btn = QPushButton("Skip")
+        self.skip_btn.setFixedHeight(40)
+        self.skip_btn.setMinimumWidth(92)
+        self.skip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.skip_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.skip_btn.clicked.connect(self._on_skip_clicked)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         row.addWidget(self.line, 1)
         row.addWidget(self.guess_btn)
+        row.addWidget(self.skip_btn)
 
         self.popup = QListWidget()
         self.popup.setObjectName("GuessList")
@@ -71,6 +80,14 @@ class GuessInput(QWidget):
 
     def focus_input(self) -> None:
         self.line.setFocus()
+
+    def set_skip_label(self, text: str, tooltip: str = "") -> None:
+        self.skip_btn.setText(text)
+        self.skip_btn.setToolTip(tooltip)
+
+    def _on_skip_clicked(self) -> None:
+        self.clear()
+        self.skipRequested.emit()
 
     # ------------------------------------------------------------------
     def _refresh_list(self, text: str) -> None:

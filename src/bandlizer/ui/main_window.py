@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 
 from bandlizer import APP_NAME, __version__
 from bandlizer.audio_io import READ_EXTENSIONS, compute_peaks
-from bandlizer.bandle import BandleRound, BandleSession, order_playable_stems
+from bandlizer.bandle import BandleRound, BandleSession, prepare_bandle_stems
 from bandlizer.cache import CacheEntry
 from bandlizer.config import DEFAULT_MODEL, MODELS
 from bandlizer.playback.mixer import Mixer
@@ -836,10 +836,10 @@ class MainWindow(QMainWindow):
         self.bandle_session.mark_played(prepared.track)
 
         loaded = prepared.loaded
-        stage_order = order_playable_stems(loaded.names, loaded.stems)
-        self.bandle_round = BandleRound(prepared.track, loaded.names, stage_order)
+        b_names, b_stems, stage_order = prepare_bandle_stems(loaded.names, loaded.stems, loaded.sample_rate)
+        self.bandle_round = BandleRound(prepared.track, b_names, stage_order)
 
-        self.mixer = Mixer(loaded.stems, loaded.names, loaded.sample_rate)
+        self.mixer = Mixer(b_stems, b_names, loaded.sample_rate)
         self.mixer.set_master(self.master_slider.value() / 100.0)
         self._bandle_audible = set(self.bandle_round.unlocked_stem_indices)
         self._apply_bandle_mutes()
@@ -851,13 +851,13 @@ class MainWindow(QMainWindow):
 
         self.dur_time_label.setText(fmt_time(self.mixer.duration))
         self.cur_time_label.setText("0:00")
-        self.bandle_page.start_round(self.bandle_round, loaded.stems, loaded.stem_tags, prepared.cover_bytes)
+        self.bandle_page.start_round(self.bandle_round, b_stems, loaded.stem_tags, prepared.cover_bytes)
         self._set_loaded(True)
         self.stack.setCurrentIndex(PAGE_BANDLE)
         self.bandle_tab.setChecked(True)
         self.statusBar().showMessage(
             f"Bandle ready — Stage 1/{self.bandle_round.total_stages} "
-            f"({self.bandle_round.current_stage_stem.capitalize()})"
+            f"({self.bandle_round.current_stage_stem.title()})"
         )
         # Auto-play the first instrument immediately!
         self.player.play()
@@ -872,7 +872,7 @@ class MainWindow(QMainWindow):
     def _on_bandle_stem_toggled(self, stem_idx: int, audible: bool) -> None:
         if self.bandle_round is None or self.mixer is None:
             return
-        if stem_idx not in self.bandle_round.unlocked_stem_indices:
+        if stem_idx not in self.bandle_round.revealed_stage_indices:
             return
         if audible:
             self._bandle_audible.add(stem_idx)
@@ -893,7 +893,7 @@ class MainWindow(QMainWindow):
             )
         else:
             self.statusBar().showMessage(
-                f"Unlocked {self.bandle_round.current_stage_stem.capitalize()} "
+                f"Unlocked {self.bandle_round.current_stage_stem.title()} "
                 f"(Stage {self.bandle_round.unlocked_count}/{self.bandle_round.total_stages})"
             )
         self.bandle_page.refresh_round_state(self._bandle_audible)

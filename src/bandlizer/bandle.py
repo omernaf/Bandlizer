@@ -8,18 +8,182 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
+from scipy.ndimage import median_filter
+from scipy.signal import butter, sosfiltfilt
 
 from bandlizer.playlist import PlaylistData, PlaylistTrack, clean_track_title
 
-# Classic Bandle reveal order: rhythm section -> harmonic instruments -> vocals last.
+# Classic Bandle reveal order: rhythm section -> harmonic instruments -> muffled vocals -> vocals last.
 UNLOCK_PRIORITY: dict[str, int] = {
     "drums": 0,
     "bass": 1,
     "piano": 2,
     "guitar": 3,
     "other": 4,
+    "muffled vocals": 9,
     "vocals": 10,
 }
+
+MUFFLED_VOCALS_NAME = "muffled vocals"
+
+
+def _yin_frame_pitch(frame: np.ndarray, sr: int, min_hz: float = 80.0, max_hz: float = 950.0,
+                     threshold: float = 0.22) -> tuple[float, float]:
+    """Estimate fundamental frequency (Hz) and voicing confidence [0..1] via FFT-YIN."""
+    n = len(frame)
+    tau_min = max(2, int(sr / max_hz))
+    tau_max = min(n // 2 - 1, int(sr / min_hz))
+    if tau_max <= tau_min:
+        return 0.0, 0.0
+
+    # FFT autocorrelation -> YIN difference function d(tau)
+    w = n // 2
+    x = frame[:w]
+    fft_len = 1 << (n - 1).bit_length()
+    fx = np.fft.rfft(frame, n=fft_len)
+    acf = np.fft.irfft(fx * np.conj(fx), n=fft_len)[: tau_max + 1]
+    csum = np.concatenate(([0.0], np.cumsum(frame * frame)))
+    # Energy of window [0..w) + shifted window [tau..tau+w) - 2*cross
+    e0 = csum[w]
+    taus = np.arange(tau_max + 1)
+    # Cross-correlation for exact [0..w) against [tau..tau+w)
+    fx0 = np.fft.rfft(x, n=fft_len)
+    cross = np.fft.irfft(np.conj(fx0) * fx, n=fft_len)[: tau_max + 1]
+    e_tau = csum[taus + w] - csum[taus]
+    diff = np.maximum(e0 + e_tau - 2.0 * cross, 0.0)
+
+    # Cumulative mean normalized difference function (CMNDF)
+    cmndf = np.ones_like(diff)
+    running = np.cumsum(diff[1:])
+    idx = np.arange(1, len(diff))
+    valid = running > 1e-12
+    cmndf[1:][valid] = diff[1:][valid] * idx[valid] / running[valid]
+
+    # Pick first local minimum below threshold in [tau_min, tau_max]
+    seg = cmndf[tau_min : tau_max + 1]
+    below = np.where(seg < threshold)[0]
+    if below.size:
+        i = int(below[0])
+        while i + 1 < len(seg) and seg[i + 1] < seg[i]:
+            i += 1
+        tau = tau_min + i
+        dip = float(seg[i])
+    else:
+        i = int(np.argmin(seg))
+        tau = tau_min + i
+        dip = float(seg[i])
+        if dip > 0.45:
+            return 0.0, 0.0
+
+    # Parabolic interpolation around tau for smooth sub-sample pitch
+    if 1 <= tau < tau_max:
+        y0, y1, y2 = cmndf[tau - 1], cmndf[tau], cmndf[tau + 1]
+        denom = 2.0 * (2.0 * y1 - y0 - y2)
+        if abs(denom) > 1e-12:
+            tau = tau + (y0 - y2) / denom
+
+    freq = float(sr / tau) if tau > 0 else 0.0
+    conf = float(np.clip(1.0 - dip, 0.0, 1.0))
+    return freq, conf
+
+
+def make_muffled_vocals(vocals: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Resynthesize vocals as a pure warm melodic hum/tone (zero voice or lyrics).
+
+    Tracks the vocal pitch contour and amplitude envelope via YIN, then drives
+    a soft sine-based oscillator so only the melody and phrasing are heard in
+    exact sample sync with the rest of the band.
+    """
+    if vocals.size == 0 or sample_rate <= 0:
+        return vocals.astype(np.float32, copy=True)
+    n_samples = vocals.shape[0]
+    n_channels = vocals.shape[1] if vocals.ndim == 2 else 1
+    mono = vocals.mean(axis=1).astype(np.float64) if vocals.ndim == 2 else vocals.astype(np.float64)
+
+    # Pre-bandpass mono into vocal pitch range (75-1200 Hz) to improve pitch tracking
+    if n_samples < 64:
+        return np.zeros_like(vocals, dtype=np.float32)
+    nyq = sample_rate * 0.5
+    sos_bp = butter(2, [min(75.0 / nyq, 0.45), min(1200.0 / nyq, 0.95)], btype="band", output="sos")
+    tracked = sosfiltfilt(sos_bp, mono)
+
+    win = min(2048, max(256, 1 << int(np.round(np.log2(sample_rate * 0.046)))))
+    hop = max(64, int(sample_rate * 0.010))  # 10 ms frame step
+    n_frames = max(1, 1 + max(0, n_samples - win) // hop)
+
+    freqs = np.zeros(n_frames, dtype=np.float64)
+    envs = np.zeros(n_frames, dtype=np.float64)
+    noise_floor = max(float(np.sqrt(np.mean(mono * mono))) * 0.12, 2e-3)
+
+    for fi in range(n_frames):
+        s = fi * hop
+        frame = tracked[s : s + win]
+        if len(frame) < win:
+            frame = np.pad(frame, (0, win - len(frame)))
+        rms = float(np.sqrt(np.mean(mono[s : s + win] ** 2)))
+        if rms < noise_floor:
+            continue
+        f0, conf = _yin_frame_pitch(frame, sample_rate)
+        if f0 > 0.0 and conf > 0.55:
+            freqs[fi] = f0
+            envs[fi] = rms * min(1.0, (conf - 0.55) / 0.25)
+
+    # Smooth pitch across voiced frames (removes single-frame octave glitches)
+    voiced = freqs > 0
+    if np.any(voiced):
+        # Fill unvoiced gaps with nearest voiced pitch so phase never jumps during fades
+        v_idx = np.where(voiced)[0]
+        filled = np.interp(np.arange(n_frames), v_idx, freqs[v_idx])
+        if n_frames >= 5:
+            filled = median_filter(filled, size=5)
+        freqs = filled
+    else:
+        return np.zeros_like(vocals, dtype=np.float32)
+
+    # Interpolate frame-rate frequency & envelope smoothly to sample rate
+    frame_centers = np.minimum(np.arange(n_frames) * hop + win * 0.5, n_samples - 1)
+    sample_idx = np.arange(n_samples, dtype=np.float64)
+    f_sig = np.interp(sample_idx, frame_centers, freqs)
+    e_sig = np.interp(sample_idx, frame_centers, envs)
+
+    # Smooth the amplitude envelope (~20 Hz) for soft, click-free note attacks/releases
+    sos_env = butter(2, min(20.0 / nyq, 0.45), btype="low", output="sos")
+    e_sig = np.maximum(sosfiltfilt(sos_env, e_sig), 0.0)
+
+    # Warm pure tone: fundamental sine + tiny soft 2nd harmonic (no vocal formants or words)
+    phase = 2.0 * np.pi * np.cumsum(f_sig) / sample_rate
+    tone = (0.85 * np.sin(phase) + 0.15 * np.sin(2.0 * phase)) * e_sig
+
+    # Match vocal loudness cleanly so the tone sits nicely in the mix
+    orig_rms = float(np.sqrt(np.mean(mono * mono)))
+    tone_rms = float(np.sqrt(np.mean(tone * tone)))
+    if tone_rms > 1e-6 and orig_rms > 1e-6:
+        tone *= min(orig_rms / tone_rms * 0.75, 2.5)
+
+    tone = np.clip(tone, -0.95, 0.95).astype(np.float32)
+    if vocals.ndim == 2:
+        return np.repeat(tone[:, None], n_channels, axis=1)
+    return tone
+
+
+def prepare_bandle_stems(
+    names: list[str],
+    stems: np.ndarray,
+    sample_rate: int,
+    min_rms: float = 2e-3,
+) -> tuple[list[str], np.ndarray, list[int]]:
+    """Build Bandle stem arrays (inserting muffled vocals before vocals) and stage order."""
+    out_names = list(names)
+    out_stems = stems
+    lower_names = [n.lower() for n in out_names]
+    if "vocals" in lower_names and MUFFLED_VOCALS_NAME not in lower_names:
+        v_idx = lower_names.index("vocals")
+        if float(np.sqrt(np.mean(stems[v_idx] ** 2))) >= min_rms:
+            muffled = make_muffled_vocals(stems[v_idx], sample_rate)
+            out_names.append(MUFFLED_VOCALS_NAME)
+            out_stems = np.concatenate([stems, muffled[None, ...]], axis=0)
+    stage_indices = order_playable_stems(out_names, out_stems, min_rms=min_rms)
+    return out_names, np.ascontiguousarray(out_stems, dtype=np.float32), stage_indices
 
 
 def order_playable_stems(
@@ -116,9 +280,19 @@ class BandleRound:
 
     @property
     def unlocked_stem_indices(self) -> list[int]:
+        """Stem indices currently unlocked (excludes muffled vocals once clear vocals unlock)."""
+        raw = list(range(len(self.stem_names))) if self.finished else list(self.stage_indices[: self.unlocked_count])
+        unlocked_names = {self.stem_names[i].lower() for i in raw}
+        if "vocals" in unlocked_names and MUFFLED_VOCALS_NAME in unlocked_names:
+            raw = [i for i in raw if self.stem_names[i].lower() != MUFFLED_VOCALS_NAME]
+        return raw
+
+    @property
+    def revealed_stage_indices(self) -> set[int]:
+        """All stage stem indices unlocked so far (including muffled vocals chip after vocals unlock)."""
         if self.finished:
-            return list(range(len(self.stem_names)))
-        return list(self.stage_indices[: self.unlocked_count])
+            return set(self.stage_indices)
+        return set(self.stage_indices[: self.unlocked_count])
 
     @property
     def stage_stem_names(self) -> list[str]:

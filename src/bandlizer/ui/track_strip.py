@@ -21,6 +21,7 @@ STEM_COLORS = {
     "drums": QColor("#f43f5e"),
     "bass": QColor("#a855f7"),
     "vocals": QColor("#fbbf24"),
+    "muffled vocals": QColor("#fb923c"),
     "other": QColor("#38bdf8"),
     "guitar": QColor("#34d399"),
     "piano": QColor("#22d3ee"),

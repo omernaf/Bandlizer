@@ -55,3 +55,13 @@ def test_list_entries_returns_valid_entries(tmp_path):
     names = {e.source_name for e in entries}
     assert names == {"first.mp3", "second.mp3"}
     assert all(e.duration == 1.0 for e in entries)
+
+
+def test_hidden_and_legacy_preview_entries_omitted_from_recent(tmp_path):
+    cache = StemCache(tmp_path)
+    stems = np.zeros((2, 44100, 2), np.float32)
+    cache.store("aa" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="normal.mp3")
+    cache.store("bb" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="bandle.mp3", hidden=True)
+    cache.store("cc" * 32, "htdemucs", ["drums", "bass"], stems, 44100, source_name="3sK8wGT43QFpWrvNQsrQya.mp3")
+    assert [e.source_name for e in cache.list_entries()] == ["normal.mp3"]
+    assert len(cache.list_entries(include_hidden=True)) == 3

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -27,6 +28,7 @@ from bandlizer.config import cache_dir
 
 MANIFEST = "manifest.json"
 STEM_EXT = "flac"
+_LEGACY_PREVIEW_NAME_RE = re.compile(r"^(?:[0-9a-f]{20}|[A-Za-z0-9]{22})\.mp3$")
 
 
 def file_hash(path: str | Path, chunk: int = 1 << 20) -> str:
@@ -107,6 +109,7 @@ class StemCache:
         sample_rate: int,
         source_name: str = "",
         stem_tags: dict[str, list[str]] | None = None,
+        hidden: bool = False,
     ) -> Path:
         """Atomically write a cache entry (written to a temp dir, then renamed)."""
         final = self.entry_dir(digest, model)
@@ -127,6 +130,7 @@ class StemCache:
                 "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "bandlizer_version": __version__,
                 "stem_tags": stem_tags or {},
+                "hidden": bool(hidden),
             }
             (tmp / MANIFEST).write_text(json.dumps(meta, indent=2), "utf-8")
             if final.exists():
@@ -152,8 +156,8 @@ class StemCache:
     def size_bytes(self) -> int:
         return sum(p.stat().st_size for p in self.root.rglob("*") if p.is_file())
 
-    def list_entries(self) -> list[CacheEntry]:
-        """Return valid cache entries sorted newest-first."""
+    def list_entries(self, include_hidden: bool = False) -> list[CacheEntry]:
+        """Return valid cache entries sorted newest-first (omitting Bandle/hidden entries by default)."""
         entries: list[tuple[float, CacheEntry]] = []
         if not self.root.is_dir():
             return []
@@ -165,12 +169,17 @@ class StemCache:
                 continue
             try:
                 meta = json.loads(manifest.read_text("utf-8"))
+                source_name = meta.get("source_name") or d.name
+                if not include_hidden and (
+                    meta.get("hidden") or _LEGACY_PREVIEW_NAME_RE.match(source_name)
+                ):
+                    continue
                 stems = list(meta["stems"])
                 if not all((d / f"{n}.{STEM_EXT}").is_file() for n in stems):
                     continue
                 entry = CacheEntry(
                     directory=d,
-                    source_name=meta.get("source_name") or d.name,
+                    source_name=source_name,
                     model=meta.get("model", "unknown"),
                     stems=stems,
                     sample_rate=int(meta["sample_rate"]),

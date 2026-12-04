@@ -236,6 +236,7 @@ class BandleRoundWorker(QThread):
                 self.device,
                 progress=safe_report,
                 cancel=self.token,
+                hidden=True,
             )
             # Attach clean display path for Mixer handoff later (only revealed after round ends)
             loaded.source = preview.audio_path.with_name(f"{preview.track.artist} - {preview.track.title}.mp3")
