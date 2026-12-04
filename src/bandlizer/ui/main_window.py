@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -29,19 +30,25 @@ from PySide6.QtWidgets import (
 
 from bandlizer import APP_NAME, __version__
 from bandlizer.audio_io import READ_EXTENSIONS, compute_peaks
+from bandlizer.bandle import BandleRound, BandleSession, order_playable_stems
 from bandlizer.cache import CacheEntry
 from bandlizer.config import DEFAULT_MODEL, MODELS
 from bandlizer.playback.mixer import Mixer
 from bandlizer.playback.player import Player
+from bandlizer.playlist import PlaylistData
 from bandlizer.service import LoadedTrack, SeparationService
+from bandlizer.ui.bandle_page import BandlePage
 from bandlizer.ui.export_dialog import ExportDialog
 from bandlizer.ui.icon import build_app_icon, set_windows_app_id
 from bandlizer.ui.landing_page import LandingPage, LogoMark
 from bandlizer.ui.track_strip import TrackStrip
 from bandlizer.ui.workers import (
+    BandlePreparedRound,
+    BandleRoundWorker,
     CacheLoadWorker,
     ExportJob,
     ExportWorker,
+    PlaylistLoadWorker,
     SeparationWorker,
     SpotifySeparationWorker,
 )
@@ -49,6 +56,7 @@ from bandlizer.ui.workers import (
 PAGE_HOME = 0
 PAGE_PROGRESS = 1
 PAGE_MIXER = 2
+PAGE_BANDLE = 3
 
 
 def fmt_time(seconds: float) -> str:
@@ -88,9 +96,22 @@ class MainWindow(QMainWindow):
         self.track: LoadedTrack | None = None
         self.mixer: Mixer | None = None
         self.strips: list[TrackStrip] = []
-        self.worker: SeparationWorker | CacheLoadWorker | SpotifySeparationWorker | None = None
+        self.worker: (
+            SeparationWorker
+            | CacheLoadWorker
+            | SpotifySeparationWorker
+            | PlaylistLoadWorker
+            | BandleRoundWorker
+            | None
+        ) = None
         self.export_worker: ExportWorker | None = None
         self._scrubbing = False
+        self._active_mode: str = "mixer"  # "mixer" | "bandle"
+        self.bandle_session: BandleSession | None = None
+        self.bandle_round: BandleRound | None = None
+        self.bandle_prepared: BandlePreparedRound | None = None
+        self._bandle_audible: set[int] = set()
+        self._pending_bandle_start = False
 
         # audio-thread -> UI thread via queued signal
         self._finishedFromAudio.connect(self._on_playback_finished, Qt.ConnectionType.QueuedConnection)
@@ -100,6 +121,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._set_loaded(False)
         self._refresh_recent()
+        self._refresh_recent_playlists()
 
         self.timer = QTimer(self)
         self.timer.setInterval(33)  # ~30 fps playhead updates
@@ -118,10 +140,20 @@ class MainWindow(QMainWindow):
         self.spotify_act = QAction(
             "Open &Spotify Link...", self, shortcut=QKeySequence("Ctrl+L"), triggered=self.open_spotify_dialog
         )
+        self.bandle_act = QAction(
+            "Play &Bandle (Playlist)...", self, shortcut=QKeySequence("Ctrl+B"), triggered=self.open_bandle_dialog
+        )
         self.export_act = QAction("&Export stems...", self, shortcut=QKeySequence("Ctrl+E"), triggered=self.export_stems)
         self.resplit_act = QAction("Re-run separation (ignore cache)", self, triggered=self._resplit)
         quit_act = QAction("&Quit", self, shortcut=QKeySequence.StandardKey.Quit, triggered=self.close)
-        file_menu.addActions([self.home_act, self.open_act, self.spotify_act, self.export_act, self.resplit_act])
+        file_menu.addActions([
+            self.home_act,
+            self.open_act,
+            self.spotify_act,
+            self.bandle_act,
+            self.export_act,
+            self.resplit_act,
+        ])
         file_menu.addSeparator()
         file_menu.addAction(quit_act)
 
@@ -176,12 +208,22 @@ class MainWindow(QMainWindow):
         self.mixer_tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.mixer_tab.clicked.connect(self.show_mixer)
 
+        self.bandle_tab = QPushButton("Bandle")
+        self.bandle_tab.setObjectName("NavTab")
+        self.bandle_tab.setCheckable(True)
+        self.bandle_tab.setEnabled(False)
+        self.bandle_tab.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bandle_tab.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bandle_tab.clicked.connect(self.show_bandle)
+
         self._nav_btn_group = QButtonGroup(self)
         self._nav_btn_group.setExclusive(True)
         self._nav_btn_group.addButton(self.home_tab)
         self._nav_btn_group.addButton(self.mixer_tab)
+        self._nav_btn_group.addButton(self.bandle_tab)
         ng_lay.addWidget(self.home_tab)
         ng_lay.addWidget(self.mixer_tab)
+        ng_lay.addWidget(self.bandle_tab)
 
         # Model + Device selectors
         self.model_combo = QComboBox()
@@ -234,7 +276,8 @@ class MainWindow(QMainWindow):
         self.landing_page = LandingPage()
         self.landing_page.openFileRequested.connect(self.open_dialog)
         self.landing_page.spotifyUrlSubmitted.connect(self.open_spotify_url)
-        self.landing_page.resumeSessionRequested.connect(self.show_mixer)
+        self.landing_page.playlistUrlSubmitted.connect(self.start_bandle_playlist)
+        self.landing_page.resumeSessionRequested.connect(self._resume_active_session)
         self.landing_page.cachedTrackSelected.connect(self.open_cached_entry)
 
         # --- Page 1: Centered progress card ---
@@ -334,10 +377,23 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         mp_lay.addWidget(scroll, 1)
 
+        # --- Page 3: Bandle Game ---
+        self.bandle_page = BandlePage()
+        self.bandle_page.guessSubmitted.connect(self._on_bandle_guess)
+        self.bandle_page.skipRequested.connect(self._on_bandle_skip)
+        self.bandle_page.giveUpRequested.connect(self._on_bandle_give_up)
+        self.bandle_page.nextRoundRequested.connect(self._start_next_bandle_round)
+        self.bandle_page.openInMixerRequested.connect(self._open_bandle_in_mixer)
+        self.bandle_page.stemToggled.connect(self._on_bandle_stem_toggled)
+        self.bandle_page.playToggled.connect(self.toggle_play)
+        self.bandle_page.restartRequested.connect(lambda: (self._seek_fraction(0.0), self.player.play(), self._update_play_button()))
+        self.bandle_page.seekRequested.connect(self._seek_fraction)
+
         self.stack = QStackedWidget()
         self.stack.addWidget(self.landing_page)  # 0
         self.stack.addWidget(progress_page)      # 1
         self.stack.addWidget(mixer_page)         # 2
+        self.stack.addWidget(self.bandle_page)   # 3
 
         # --- Transport Dock ---
         self.transport_dock = QFrame()
@@ -436,10 +492,21 @@ class MainWindow(QMainWindow):
         if self.worker is not None:
             return
         self._refresh_recent()
-        self.landing_page.set_active_session(
-            self.track.source.name if self.track else None,
-            playing=self.player.playing,
-        )
+        self._refresh_recent_playlists()
+        if self._active_mode == "bandle" and self.bandle_session is not None and self.bandle_round is not None:
+            self.landing_page.set_active_session(
+                self.bandle_session.playlist.name,
+                playing=self.player.playing,
+                mode="bandle",
+            )
+        elif self.track is not None:
+            self.landing_page.set_active_session(
+                self.track.source.name,
+                playing=self.player.playing,
+                mode="mixer",
+            )
+        else:
+            self.landing_page.set_active_session(None)
         self.stack.setCurrentIndex(PAGE_HOME)
         self.home_tab.setChecked(True)
 
@@ -449,17 +516,49 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentIndex(PAGE_MIXER)
         self.mixer_tab.setChecked(True)
 
+    def show_bandle(self) -> None:
+        if self.worker is not None or self.bandle_session is None or self.bandle_round is None:
+            return
+        self.stack.setCurrentIndex(PAGE_BANDLE)
+        self.bandle_tab.setChecked(True)
+
+    def _resume_active_session(self) -> None:
+        if self._active_mode == "bandle" and self.bandle_round is not None:
+            self.show_bandle()
+        else:
+            self.show_mixer()
+
     def _refresh_recent(self) -> None:
         self.landing_page.set_recent_entries(self.service.cache.list_entries())
 
+    def _load_recent_playlists(self) -> list[tuple[str, str]]:
+        raw = self.settings.value("recent_playlists", "[]")
+        try:
+            items = json.loads(str(raw))
+            return [(str(x[0]), str(x[1])) for x in items if isinstance(x, list) and len(x) == 2]
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _save_recent_playlist(self, name: str, url: str) -> None:
+        items = [(n, u) for n, u in self._load_recent_playlists() if u != url]
+        items.insert(0, (name, url))
+        self.settings.setValue("recent_playlists", json.dumps(items[:6]))
+        self._refresh_recent_playlists()
+
+    def _refresh_recent_playlists(self) -> None:
+        self.landing_page.set_recent_playlists(self._load_recent_playlists())
+
     # ============================================================ state
     def _set_loaded(self, loaded: bool) -> None:
-        for w in (self.play_btn, self.stop_btn, self.back_btn, self.fwd_btn,
-                  self.seek_slider, self.export_btn):
+        has_mixer = loaded and self._active_mode == "mixer" and self.track is not None
+        has_bandle = self.bandle_session is not None and self.bandle_round is not None
+        for w in (self.play_btn, self.stop_btn, self.back_btn, self.fwd_btn, self.seek_slider):
             w.setEnabled(loaded)
-        self.export_act.setEnabled(loaded)
-        self.mixer_tab.setEnabled(loaded)
-        can_resplit = loaded and self.track is not None and self.track.source.is_file()
+        self.export_btn.setEnabled(has_mixer)
+        self.export_act.setEnabled(has_mixer)
+        self.mixer_tab.setEnabled(has_mixer)
+        self.bandle_tab.setEnabled(has_bandle)
+        can_resplit = has_mixer and self.track is not None and self.track.source.is_file()
         self.resplit_act.setEnabled(can_resplit)
         self.resplit_btn.setEnabled(can_resplit)
         self.transport_dock.setVisible(loaded)
@@ -469,13 +568,16 @@ class MainWindow(QMainWindow):
         self.device_combo.setEnabled(not busy)
         self.open_act.setEnabled(not busy)
         self.spotify_act.setEnabled(not busy)
+        self.bandle_act.setEnabled(not busy)
         self.open_btn.setEnabled(not busy)
         self.home_act.setEnabled(not busy)
         self.home_tab.setEnabled(not busy)
         if busy:
             self.mixer_tab.setEnabled(False)
+            self.bandle_tab.setEnabled(False)
         else:
-            self.mixer_tab.setEnabled(self.track is not None)
+            self.mixer_tab.setEnabled(self._active_mode == "mixer" and self.track is not None)
+            self.bandle_tab.setEnabled(self.bandle_session is not None and self.bandle_round is not None)
         self.setAcceptDrops(not busy)
 
     # ========================================================== opening
@@ -587,6 +689,9 @@ class MainWindow(QMainWindow):
             self.progress_pct.setText(f"{fraction * 100:.0f}%")
 
     def _on_separated(self, track: LoadedTrack) -> None:
+        self._active_mode = "mixer"
+        self.bandle_round = None
+        self.bandle_prepared = None
         self.track = track
         self.mixer = Mixer(track.stems, track.names, track.sample_rate)
         self.mixer.set_master(self.master_slider.value() / 100.0)
@@ -640,6 +745,9 @@ class MainWindow(QMainWindow):
             self.worker.deleteLater()
             self.worker = None
         self._set_busy(False)
+        if self._pending_bandle_start:
+            self._pending_bandle_start = False
+            self._start_next_bandle_round()
 
     def _cancel_separation(self) -> None:
         if self.worker is not None:
@@ -660,6 +768,169 @@ class MainWindow(QMainWindow):
         self.dur_time_label.setText("0:00")
         self._update_play_button()
 
+    # =========================================================== Bandle
+    def open_bandle_dialog(self) -> None:
+        if self.worker is not None:
+            return
+        url, ok = QInputDialog.getText(
+            self,
+            "Play Bandle",
+            "Paste a public Spotify, Deezer, Apple Music, or YouTube playlist link:",
+        )
+        if ok and url.strip():
+            self.start_bandle_playlist(url.strip())
+
+    def start_bandle_playlist(self, url: str) -> None:
+        if self.worker is not None:
+            return
+        self.landing_page.clear_playlist_input()
+        self._prepare_for_load("Bandle Mode")
+        self.progress_label.setText("Loading playlist...")
+        self.bandle_round = None
+        self.bandle_prepared = None
+
+        w = PlaylistLoadWorker(url, parent=self)
+        w.progress.connect(self._on_progress)
+        w.succeeded.connect(self._on_playlist_loaded)
+        w.failed.connect(self._on_failed)
+        w.cancelled.connect(self._on_cancelled)
+        w.finished.connect(self._on_worker_finished)
+        self.worker = w
+        w.start()
+
+    def _on_playlist_loaded(self, playlist: PlaylistData, thumb_bytes: bytes | None) -> None:
+        self._save_recent_playlist(playlist.name, playlist.url)
+        self.bandle_session = BandleSession(playlist)
+        self.bandle_page.set_playlist_header(self.bandle_session, thumb_bytes)
+        self.statusBar().showMessage(f"Loaded playlist '{playlist.name}' ({len(playlist.tracks)} songs)")
+        # Start the first round cleanly right after PlaylistLoadWorker finishes
+        self._pending_bandle_start = True
+
+    def _start_next_bandle_round(self) -> None:
+        if self.worker is not None or self.bandle_session is None:
+            return
+        self._prepare_for_load(f"Bandle  ·  {self.bandle_session.playlist.name}")
+        self.progress_label.setText("Picking a mystery track...")
+        self.bandle_round = None
+        self.bandle_prepared = None
+
+        model = self.model_combo.currentData()
+        device = self.device_combo.currentData()
+        self.settings.setValue("model", model)
+        self.settings.setValue("device", device)
+
+        candidates = self.bandle_session.pick_candidates(limit=6)
+        w = BandleRoundWorker(self.service, candidates, model, device, parent=self)
+        w.progress.connect(self._on_progress)
+        w.succeeded.connect(self._on_bandle_round_ready)
+        w.failed.connect(self._on_failed)
+        w.cancelled.connect(self._on_cancelled)
+        w.finished.connect(self._on_worker_finished)
+        self.worker = w
+        w.start()
+
+    def _on_bandle_round_ready(self, prepared: BandlePreparedRound) -> None:
+        assert self.bandle_session is not None
+        self._active_mode = "bandle"
+        self.bandle_prepared = prepared
+        self.bandle_session.mark_played(prepared.track)
+
+        loaded = prepared.loaded
+        stage_order = order_playable_stems(loaded.names, loaded.stems)
+        self.bandle_round = BandleRound(prepared.track, loaded.names, stage_order)
+
+        self.mixer = Mixer(loaded.stems, loaded.names, loaded.sample_rate)
+        self.mixer.set_master(self.master_slider.value() / 100.0)
+        self._bandle_audible = set(self.bandle_round.unlocked_stem_indices)
+        self._apply_bandle_mutes()
+
+        try:
+            self.player.load(self.mixer)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "Audio output", f"Could not open audio device:\n{exc}")
+
+        self.dur_time_label.setText(fmt_time(self.mixer.duration))
+        self.cur_time_label.setText("0:00")
+        self.bandle_page.start_round(self.bandle_round, loaded.stems, loaded.stem_tags, prepared.cover_bytes)
+        self._set_loaded(True)
+        self.stack.setCurrentIndex(PAGE_BANDLE)
+        self.bandle_tab.setChecked(True)
+        self.statusBar().showMessage(
+            f"Bandle ready — Stage 1/{self.bandle_round.total_stages} "
+            f"({self.bandle_round.current_stage_stem.capitalize()})"
+        )
+        # Auto-play the first instrument immediately!
+        self.player.play()
+        self._update_play_button()
+
+    def _apply_bandle_mutes(self) -> None:
+        if self.mixer is None:
+            return
+        for i in range(len(self.mixer.tracks)):
+            self.mixer.set_muted(i, i not in self._bandle_audible)
+
+    def _on_bandle_stem_toggled(self, stem_idx: int, audible: bool) -> None:
+        if self.bandle_round is None or self.mixer is None:
+            return
+        if stem_idx not in self.bandle_round.unlocked_stem_indices:
+            return
+        if audible:
+            self._bandle_audible.add(stem_idx)
+        else:
+            self._bandle_audible.discard(stem_idx)
+        self._apply_bandle_mutes()
+        self.bandle_page.refresh_round_state(self._bandle_audible)
+
+    def _sync_after_bandle_action(self, was_finished: bool) -> None:
+        assert self.bandle_round is not None and self.bandle_session is not None
+        self._bandle_audible = set(self.bandle_round.unlocked_stem_indices)
+        self._apply_bandle_mutes()
+        if self.bandle_round.finished and not was_finished:
+            self.bandle_session.record_result(self.bandle_round.won)
+            self.bandle_page.update_stats(self.bandle_session)
+            self.statusBar().showMessage(
+                f"{'Solved!' if self.bandle_round.won else 'Revealed:'} {self.bandle_round.answer.display}"
+            )
+        else:
+            self.statusBar().showMessage(
+                f"Unlocked {self.bandle_round.current_stage_stem.capitalize()} "
+                f"(Stage {self.bandle_round.unlocked_count}/{self.bandle_round.total_stages})"
+            )
+        self.bandle_page.refresh_round_state(self._bandle_audible)
+        # Restart the 30s preview from 0:00 so you hear the newly unlocked instrument cleanly
+        self.player.seek_seconds(0.0)
+        self.player.play()
+        self._update_play_button()
+
+    def _on_bandle_guess(self, text: str) -> None:
+        if self.bandle_round is None or self.bandle_round.finished:
+            return
+        was_finished = self.bandle_round.finished
+        self.bandle_round.submit_guess(text)
+        self._sync_after_bandle_action(was_finished)
+
+    def _on_bandle_skip(self) -> None:
+        if self.bandle_round is None or self.bandle_round.finished:
+            return
+        was_finished = self.bandle_round.finished
+        self.bandle_round.skip()
+        self._sync_after_bandle_action(was_finished)
+
+    def _on_bandle_give_up(self) -> None:
+        if self.bandle_round is None or self.bandle_round.finished:
+            return
+        was_finished = self.bandle_round.finished
+        self.bandle_round.give_up()
+        self._sync_after_bandle_action(was_finished)
+
+    def _open_bandle_in_mixer(self) -> None:
+        if self.bandle_prepared is None:
+            return
+        loaded = self.bandle_prepared.loaded
+        self.player.close()
+        self._clear_tracks()
+        self._on_separated(loaded)
+
     # ======================================================== transport
     def toggle_play(self) -> None:
         if self.mixer is None:
@@ -673,8 +944,15 @@ class MainWindow(QMainWindow):
 
     def _update_play_button(self) -> None:
         self.play_btn.setText("❚❚  Pause" if self.player.playing else "▶  Play")
-        if self.track is not None:
-            self.landing_page.set_active_session(self.track.source.name, playing=self.player.playing)
+        self.bandle_page.set_playing(self.player.playing)
+        if self._active_mode == "bandle" and self.bandle_session is not None and self.bandle_round is not None:
+            self.landing_page.set_active_session(
+                self.bandle_session.playlist.name, playing=self.player.playing, mode="bandle"
+            )
+        elif self.track is not None:
+            self.landing_page.set_active_session(
+                self.track.source.name, playing=self.player.playing, mode="mixer"
+            )
 
     def _on_playback_finished(self) -> None:
         self._update_play_button()
@@ -727,6 +1005,8 @@ class MainWindow(QMainWindow):
         frac = pos / dur if dur else 0.0
         for s in self.strips:
             s.wave.set_progress(frac)
+        if self._active_mode == "bandle":
+            self.bandle_page.set_progress(frac)
         if not self._scrubbing:
             self.seek_slider.blockSignals(True)
             self.seek_slider.setValue(int(frac * 1000))

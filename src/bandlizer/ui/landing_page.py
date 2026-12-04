@@ -133,10 +133,11 @@ class RecentTrackCard(QFrame):
 
 
 class LandingPage(QWidget):
-    """Home screen: hero, interactive drop card, Spotify loader, resume banner, and cached library."""
+    """Home screen: hero, drop card, Spotify loader, Bandle game launcher, and cached library."""
 
     openFileRequested = Signal()
     spotifyUrlSubmitted = Signal(str)
+    playlistUrlSubmitted = Signal(str)
     resumeSessionRequested = Signal()
     cachedTrackSelected = Signal(object)  # CacheEntry
 
@@ -170,12 +171,12 @@ class LandingPage(QWidget):
         rb.setContentsMargins(16, 11, 14, 11)
         self.resume_label = QLabel("")
         self.resume_label.setStyleSheet("font-size: 13px; color: #e8ecf4;")
-        resume_btn = QPushButton("Return to Mixer →")
-        resume_btn.setObjectName("PrimaryButton")
-        resume_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        resume_btn.clicked.connect(self.resumeSessionRequested)
+        self.resume_btn = QPushButton("Return to Mixer →")
+        self.resume_btn.setObjectName("PrimaryButton")
+        self.resume_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.resume_btn.clicked.connect(self.resumeSessionRequested)
         rb.addWidget(self.resume_label, 1)
-        rb.addWidget(resume_btn)
+        rb.addWidget(self.resume_btn)
         self.resume_banner.hide()
         col.addWidget(self.resume_banner)
 
@@ -268,6 +269,62 @@ class LandingPage(QWidget):
 
         col.addWidget(self.drop_card)
 
+        # --- Bandle Game Launcher Card ---
+        bandle_card = QFrame()
+        bandle_card.setObjectName("BandleLauncherCard")
+        bc = QVBoxLayout(bandle_card)
+        bc.setContentsMargins(22, 18, 22, 18)
+        bc.setSpacing(10)
+
+        b_hdr = QHBoxLayout()
+        b_title = QLabel("Bandle Game Mode")
+        b_title.setStyleSheet("font-size: 15px; font-weight: 800; color: #ffffff;")
+        b_pill = QLabel("30s Preview · One Instrument at a Time")
+        b_pill.setStyleSheet(
+            "background: #2b2136; border: 1px solid #4a355e; border-radius: 9px; "
+            "color: #fbbf24; font-size: 11px; font-weight: 600; padding: 2px 10px;"
+        )
+        b_hdr.addWidget(b_title)
+        b_hdr.addSpacing(8)
+        b_hdr.addWidget(b_pill)
+        b_hdr.addStretch(1)
+        bc.addLayout(b_hdr)
+
+        b_sub = QLabel(
+            "Paste a Spotify, Deezer, Apple Music, or YouTube playlist link. "
+            "Bandlizer picks a mystery track, separates its 30-second preview, and unlocks instruments one by one."
+        )
+        b_sub.setWordWrap(True)
+        b_sub.setStyleSheet("font-size: 12px; color: #9ba3b8;")
+        bc.addWidget(b_sub)
+
+        b_row = QHBoxLayout()
+        b_row.setSpacing(8)
+        self.playlist_input = QLineEdit()
+        self.playlist_input.setPlaceholderText("https://open.spotify.com/playlist/...")
+        self.playlist_input.setFixedHeight(36)
+        self.playlist_input.returnPressed.connect(self._submit_playlist)
+
+        self.bandle_btn = QPushButton("Play Bandle")
+        self.bandle_btn.setObjectName("BandleButton")
+        self.bandle_btn.setFixedHeight(36)
+        self.bandle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.bandle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.bandle_btn.clicked.connect(self._submit_playlist)
+
+        b_row.addWidget(self.playlist_input, 1)
+        b_row.addWidget(self.bandle_btn)
+        bc.addLayout(b_row)
+
+        self.recent_pl_row_widget = QWidget()
+        self.recent_pl_row = QHBoxLayout(self.recent_pl_row_widget)
+        self.recent_pl_row.setContentsMargins(0, 2, 0, 0)
+        self.recent_pl_row.setSpacing(6)
+        self.recent_pl_row_widget.hide()
+        bc.addWidget(self.recent_pl_row_widget)
+
+        col.addWidget(bandle_card)
+
         # --- Recent / Cached Library ---
         self.recent_section = QWidget()
         rs_lay = QVBoxLayout(self.recent_section)
@@ -330,16 +387,57 @@ class LandingPage(QWidget):
     def clear_spotify_input(self) -> None:
         self.spotify_input.clear()
 
+    def _submit_playlist(self) -> None:
+        url = self.playlist_input.text().strip()
+        if url:
+            self.playlistUrlSubmitted.emit(url)
+
+    def clear_playlist_input(self) -> None:
+        self.playlist_input.clear()
+
+    def set_recent_playlists(self, items: list[tuple[str, str]]) -> None:
+        """Show recent ``(name, url)`` playlist chips."""
+        while self.recent_pl_row.count():
+            it = self.recent_pl_row.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        if not items:
+            self.recent_pl_row_widget.hide()
+            return
+        lbl = QLabel("Recent:")
+        lbl.setStyleSheet("font-size: 11px; color: #7d859a;")
+        self.recent_pl_row.addWidget(lbl)
+        for name, url in items[:4]:
+            chip = QPushButton(name[:26] + ("…" if len(name) > 26 else ""))
+            chip.setObjectName("PlaylistChip")
+            chip.setToolTip(url)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            chip.clicked.connect(lambda _=False, u=url: self.playlistUrlSubmitted.emit(u))
+            self.recent_pl_row.addWidget(chip)
+        self.recent_pl_row.addStretch(1)
+        self.recent_pl_row_widget.show()
+
     def set_drag_active(self, active: bool) -> None:
         if self.drop_card.property("dragActive") != active:
             self.drop_card.setProperty("dragActive", active)
             self.drop_card.style().unpolish(self.drop_card)
             self.drop_card.style().polish(self.drop_card)
 
-    def set_active_session(self, track_name: str | None, playing: bool = False) -> None:
-        if track_name:
-            state = "Playing" if playing else "Loaded"
-            self.resume_label.setText(f"<b style='color:#818cf8'>{state}:</b> &nbsp;{track_name}")
+    def set_active_session(
+        self,
+        label: str | None,
+        playing: bool = False,
+        mode: str = "mixer",
+    ) -> None:
+        if label:
+            if mode == "bandle":
+                self.resume_label.setText(f"<b style='color:#fbbf24'>Bandle Active:</b> &nbsp;{label}")
+                self.resume_btn.setText("Return to Bandle →")
+            else:
+                state = "Playing" if playing else "Loaded"
+                self.resume_label.setText(f"<b style='color:#818cf8'>{state}:</b> &nbsp;{label}")
+                self.resume_btn.setText("Return to Mixer →")
             self.resume_banner.show()
         else:
             self.resume_banner.hide()

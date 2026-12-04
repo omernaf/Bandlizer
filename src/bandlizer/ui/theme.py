@@ -181,6 +181,56 @@ QPushButton#SpotifyButton:disabled {
     color: #55665c;
 }
 
+QPushButton#BandleButton {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #f59e0b, stop:1 #f43f5e);
+    color: #ffffff;
+    border: none;
+    border-radius: 8px;
+    padding: 8px 18px;
+    font-size: 12px;
+    font-weight: 700;
+}
+QPushButton#BandleButton:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #fbbf24, stop:1 #fb7185);
+}
+QPushButton#BandleButton:pressed {
+    background: #d97706;
+}
+QPushButton#BandleButton:disabled {
+    background: #2b2320;
+    color: #665855;
+}
+
+QPushButton#DangerGhostButton {
+    background: #221419;
+    border: 1px solid #4a232d;
+    color: #fca5a5;
+    border-radius: 8px;
+    padding: 7px 14px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#DangerGhostButton:hover {
+    background: #2e1820;
+    border-color: #ef4444;
+    color: #ffffff;
+}
+
+QPushButton#PlaylistChip {
+    background: #1a1f2e;
+    border: 1px solid #2b3248;
+    border-radius: 13px;
+    color: #cbd5e1;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 12px;
+}
+QPushButton#PlaylistChip:hover {
+    background: #232a3e;
+    border-color: #f59e0b;
+    color: #ffffff;
+}
+
 QPushButton#GhostButton {
     background: transparent;
     border: 1px solid #262c3d;
@@ -418,6 +468,38 @@ QProgressBar::chunk {
     background: #13161f;
     border: 1px solid #1f2433;
     border-radius: 12px;
+}
+#BandleLauncherCard {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #181a27, stop:1 #1b1724);
+    border: 1px solid #352b44;
+    border-radius: 14px;
+}
+#BandleCard {
+    background: #161922;
+    border: 1px solid #222736;
+    border-radius: 12px;
+}
+#RevealCard {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #161e2e, stop:1 #1c192b);
+    border: 1px solid #374166;
+    border-radius: 14px;
+}
+QListWidget#GuessList {
+    background: #10131a;
+    border: 1px solid #2e364d;
+    border-radius: 8px;
+    outline: none;
+    padding: 4px;
+    font-size: 12px;
+}
+QListWidget#GuessList::item {
+    padding: 7px 10px;
+    border-radius: 6px;
+    color: #e2e8f0;
+}
+QListWidget#GuessList::item:selected, QListWidget#GuessList::item:hover {
+    background: #6366f1;
+    color: #ffffff;
 }
 #SectionTitle {
     font-size: 12px;
