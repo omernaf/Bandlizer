@@ -1,0 +1,44 @@
+import numpy as np
+
+from bandlizer.cache import StemCache, file_hash
+
+
+def test_store_lookup_load(tmp_path):
+    src = tmp_path / "song.mp3"
+    src.write_bytes(b"fake audio bytes")
+    digest = file_hash(src)
+    cache = StemCache(tmp_path / "cache")
+    assert cache.lookup(digest, "htdemucs") is None
+
+    rng = np.random.default_rng(0)
+    stems = (rng.standard_normal((4, 1000, 2)) * 0.1).astype(np.float32)
+    names = ["drums", "bass", "other", "vocals"]
+    d = cache.store(digest, "htdemucs", names, stems, 44100, source_name="song.mp3")
+
+    assert cache.lookup(digest, "htdemucs") == d
+    assert cache.lookup(digest, "htdemucs_6s") is None  # model is part of the key
+    loaded = cache.load(d)
+    assert loaded.names == names
+    assert loaded.sample_rate == 44100
+    np.testing.assert_allclose(loaded.stems, stems, atol=1e-5)  # 24-bit FLAC
+    assert cache.size_bytes() > 0
+    cache.clear()
+    assert cache.lookup(digest, "htdemucs") is None
+
+
+def test_hash_is_content_based(tmp_path):
+    a = tmp_path / "a.mp3"
+    b = tmp_path / "renamed.mp3"
+    a.write_bytes(b"x" * 5000)
+    b.write_bytes(b"x" * 5000)
+    assert file_hash(a) == file_hash(b)
+    b.write_bytes(b"x" * 4999 + b"y")
+    assert file_hash(a) != file_hash(b)
+
+
+def test_incomplete_entry_is_a_miss(tmp_path):
+    cache = StemCache(tmp_path)
+    stems = np.zeros((2, 10, 2), np.float32)
+    d = cache.store("ab" * 32, "m", ["x", "y"], stems, 44100)
+    (d / "y.flac").unlink()
+    assert cache.lookup("ab" * 32, "m") is None

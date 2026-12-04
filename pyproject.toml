@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "bandlizer"
+version = "0.1.0"
+description = "Offline desktop stem splitter and synchronized multi-track player (HTDemucs)."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Bandlizer contributors" }]
+keywords = ["audio", "stems", "source separation", "demucs", "music"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Environment :: X11 Applications :: Qt",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "PySide6-Essentials>=6.6",  # QtCore/QtGui/QtWidgets only (no WebEngine bloat)
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "soundfile>=0.12.1",
+    "sounddevice>=0.4.6",
+    "platformdirs>=3.0",
+    "torch>=2.0",
+    "demucs-infer>=4.4",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+bandlizer-split = "bandlizer.cli:main"
+
+[project.gui-scripts]
+bandlizer = "bandlizer.app:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/bandlizer"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

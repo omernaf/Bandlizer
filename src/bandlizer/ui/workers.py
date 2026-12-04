@@ -1,0 +1,89 @@
+"""Background workers so heavy work never blocks the Qt event loop."""
+
+from __future__ import annotations
+
+import traceback
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QObject, QThread, Signal
+
+from bandlizer.separation.base import CancelToken, SeparationCancelled
+from bandlizer.service import LoadedTrack, SeparationService
+
+
+class SeparationWorker(QThread):
+    """Runs cache lookup + (if needed) model inference on a worker thread."""
+
+    progress = Signal(object, str)  # fraction (float or None), message
+    succeeded = Signal(object)  # LoadedTrack
+    failed = Signal(str)
+    cancelled = Signal()
+
+    def __init__(self, service: SeparationService, path: Path, model: str, device: str,
+                 force: bool = False, parent: QObject | None = None):
+        super().__init__(parent)
+        self.service = service
+        self.path = Path(path)
+        self.model = model
+        self.device = device
+        self.force = force
+        self.token = CancelToken()
+
+    def cancel(self) -> None:
+        self.token.cancel()
+
+    def run(self) -> None:  # executes in the worker thread
+        try:
+            track = self.service.process(
+                self.path, self.model, self.device,
+                progress=lambda f, m: self.progress.emit(f, m),
+                cancel=self.token, force=self.force,
+            )
+        except SeparationCancelled:
+            self.cancelled.emit()
+        except Exception as exc:  # noqa: BLE001 - surface everything to the UI
+            traceback.print_exc()
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.succeeded.emit(track)
+
+
+@dataclass
+class ExportJob:
+    directory: Path
+    base_name: str
+    fmt: str
+    stems: dict[str, np.ndarray]  # file label -> audio
+    sample_rate: int
+
+
+class ExportWorker(QThread):
+    progress = Signal(int, int, str)  # done, total, filename
+    succeeded = Signal(list)
+    failed = Signal(str)
+
+    def __init__(self, job: ExportJob, parent: QObject | None = None):
+        super().__init__(parent)
+        self.job = job
+
+    def run(self) -> None:
+        from bandlizer.audio_io import save_audio
+
+        written: list[str] = []
+        try:
+            total = len(self.job.stems)
+            for i, (label, data) in enumerate(self.job.stems.items()):
+                name = f"{self.job.base_name} - {label}.{self.job.fmt}"
+                self.progress.emit(i, total, name)
+                save_audio(self.job.directory / name, data, self.job.sample_rate, self.job.fmt)
+                written.append(str(self.job.directory / name))
+            self.progress.emit(total, total, "")
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+        else:
+            self.succeeded.emit(written)
+
+
+__all__ = ["SeparationWorker", "ExportWorker", "ExportJob", "LoadedTrack"]
